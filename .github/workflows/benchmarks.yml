@@ -5,6 +5,8 @@ on:
     paths:
       - 'src/**'
       - 'benchmark/**'
+      - 'requirements.txt'
+      - 'benchmark-requirements.txt'
       - '.github/workflows/benchmarks.yml'
       - '.github/workflows/cache_libs.yml'
       - setup*.py
@@ -13,6 +15,8 @@ on:
     paths:
       - 'src/**'
       - 'benchmark/**'
+      - 'requirements.txt'
+      - 'benchmark-requirements.txt'
       - '.github/workflows/benchmarks.yml'
       - '.github/workflows/cache_libs.yml'
       - setup*.py
@@ -88,22 +92,48 @@ jobs:
             3.12
 
       - name: Run Benchmarks
+        shell: bash
         run: |
+          HEAD_SHA=$(git rev-parse HEAD)
+
           # Run benchmarks in all Python versions.
           for PYTHON in  python3.15  python3.15t  python3.12  ; do
-              ${PYTHON} -m pip install setuptools -r requirements.txt
-              # Compare against arbitrary 6.0-pre baseline revision (compatible with Cython 3.1) and current master.
-              ${PYTHON} benchmark/run_benchmarks.py  --report benchmark_results_${PYTHON}.csv \
-                  "0eb4f0029497957e58a9f15280b3529bdb18d117"  "origin/master" "HEAD"
-          done | tee benchmarks.log
+              STORAGE=benchmark_results/${PYTHON}
+              ${PYTHON} -m pip install setuptools -r requirements.txt -r benchmark-requirements.txt
+
+              # Save the timings of origin/master.
+              # Build origin/master and run the benchmark directory of HEAD against it,
+              # because master may have older benchmarks and Makefile targets.
+              git checkout -q -f --detach origin/master
+              git rm -rq benchmark
+              git checkout -q "${HEAD_SHA}" -- benchmark
+              make PYTHON=${PYTHON} CYTHON_WITH_COVERAGE= inplace
+              PYTHONPATH=src ${PYTHON} -m pytest benchmark --benchmark-storage=${STORAGE} --benchmark-save=base
+
+              # Compare HEAD against it.
+              git checkout -q -f --detach "${HEAD_SHA}"
+              make PYTHON=${PYTHON} CYTHON_WITH_COVERAGE= inplace
+              BASE=$(ls ${STORAGE}/*/*_base.json | tail -n 1)
+              PYTHONPATH=src ${PYTHON} -m pytest benchmark \
+                  --benchmark-storage=${STORAGE} --benchmark-save=compare --benchmark-compare=${BASE}
+              NEW=$(ls ${STORAGE}/*/*_compare.json | tail -n 1)
+              ${PYTHON} -m pytest_benchmark compare --between=min,median --group-by=group --name=short --sort=name \
+                  ${BASE} ${NEW} | tee benchmark_compare_${PYTHON}.txt
+          done 2>&1 | tee benchmarks.log
 
       - name: Create summary
+        if: ${{ !cancelled() }}
+        shell: bash
         run: |
-          { echo "## Benchmark results:";
-            echo; python benchmark/report.py -t timings benchmark_results_*.csv;
+          shopt -s nullglob
+          { echo "## Benchmark results: origin/master vs. HEAD";
+            for RESULT in benchmark_compare_*.txt; do
+                echo; echo "### ${RESULT%.txt}"; echo; echo '```'; cat "${RESULT}"; echo '```';
+            done
           } >> $GITHUB_STEP_SUMMARY
 
       - name: Upload Log
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: benchmark_log.txt
@@ -111,8 +141,9 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload timings
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: benchmark_results_csv
-          path: benchmark_results_*.csv
+          name: benchmark_results_json
+          path: benchmark_results/
           if-no-files-found: ignore
