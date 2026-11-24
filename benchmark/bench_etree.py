@@ -259,6 +259,49 @@ def test_deep_descend_with_siblings(depth, run_mutating, fresh_deep_chain_leaves
 
 
 ############################################################
+# Dropping many siblings that have text and tail
+############################################################
+
+# drop_tag() and drop_tree() merge the text and tail of the dropped element into
+# the text of the parent or the tail of the previous sibling.  When the siblings
+# are dropped in document order, they all merge into the same text, so building
+# it as a new string for each drop makes the loop quadratic.  The count makes
+# that visible.
+#
+# Every round needs a fresh tree.  The setup also lists the children, so that
+# the loop does not measure that.
+DROP_SIBLINGS = 3000
+
+
+@pytest.fixture
+def fresh_siblings():
+    "Setup function for `run_mutating()` that provides a parent with text and the list of its children, which have text and tail."
+    source = '<root>start %s</root>' % ''.join(
+        '<child>text %d</child> tail %d ' % (i, i) for i in range(DROP_SIBLINGS))
+
+    def setup():
+        root = etree.fromstring(source)
+        return (root, list(root)), {}
+    return setup
+
+
+@pytest.mark.lxml_only
+def test_drop_tag_siblings(run_mutating, fresh_siblings):
+    def run(root, children):
+        for child in children:
+            child.drop_tag()
+    run_mutating(run, fresh_siblings)
+
+
+@pytest.mark.lxml_only
+def test_drop_tree_siblings(run_mutating, fresh_siblings):
+    def run(root, children):
+        for child in children:
+            child.drop_tree()
+    run_mutating(run, fresh_siblings)
+
+
+############################################################
 # Creating elements
 ############################################################
 
