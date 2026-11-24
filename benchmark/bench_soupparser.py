@@ -11,6 +11,7 @@ pytestmark = pytest.mark.lxml_only
 # a recursive converter can handle the deep documents as well.
 DEPTH = 500
 WIDTH = 3000
+RUNS = 6000
 
 
 def _page():
@@ -80,11 +81,22 @@ def _wide():
         + '</body></html>')
 
 
+def _stray_end_tags():
+    "One parent with thousands of text runs, split by unmatched end tags."
+    return (
+        '<html><body>'
+        + ''.join('text run %d </span>' % i for i in range(RUNS))
+        + '<b>bold</b>'
+        + ''.join('tail run %d </span>' % i for i in range(RUNS))
+        + '</body></html>')
+
+
 DOCUMENTS = {
     'page': _page,
     'deep_chain': _deep_chain,
     'deep_mixed': _deep_mixed,
     'wide': _wide,
+    'stray_end_tags': _stray_end_tags,
 }
 
 DOCUMENT_NAMES = pytest.mark.parametrize("doc_name", DOCUMENTS)
