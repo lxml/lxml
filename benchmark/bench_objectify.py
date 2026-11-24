@@ -1,122 +1,160 @@
-from itertools import *
+import pytest
+from lxml import etree, objectify
 
-import benchbase
-from benchbase import (with_text, children, nochange)
+import trees
+from trees import ALL_TREES, on_trees, text_variants
 
-############################################################
-# Benchmarks
-############################################################
+# The whole module needs lxml, so --lib=et deselects it.
+pytestmark = pytest.mark.lxml_only
 
-class BenchMark(benchbase.TreeBenchMark):
-    repeat100  = range(100)
-    repeat1000 = range(1000)
-    repeat3000 = range(3000)
+_objectify_trees = {}
 
-    def __init__(self, lib):
-        from lxml import etree, objectify
-        self.objectify = objectify
+
+@pytest.fixture
+def source_tree(tree_no, text_no, attrs_no):
+    "The shared tree, parsed into objectify elements."
+    key = (tree_no, text_no, attrs_no)
+    if key not in _objectify_trees:
         parser = etree.XMLParser(remove_blank_text=True)
-        lookup = objectify.ObjectifyElementClassLookup()
-        parser.set_element_class_lookup(lookup)
-        super(BenchMark, self).__init__(etree, parser)
+        parser.set_element_class_lookup(objectify.ObjectifyElementClassLookup())
+        _objectify_trees[key] = etree.XML(trees.get_xml(*key), parser)
+    return _objectify_trees[key]
 
-    @nochange
-    def bench_attribute(self, root):
-        "1 2 4"
-        for i in self.repeat3000:
+
+@pytest.fixture
+def children(source_tree):
+    # Slicing an objectify element returns its same-tag siblings, not its children.
+    return source_tree.getchildren()
+
+
+# The attribute lookups need a "{abc}zzzzz" child, which tree 3 does not have.
+ATTRIBUTE_TREES = on_trees(1, 2, 4)
+
+
+@ATTRIBUTE_TREES
+def test_attribute(benchmark, root):
+    def run():
+        for i in range(3000):
             root.zzzzz
+    benchmark(run)
 
-    def bench_attribute_assign_int(self, root):
-        "1 2 4"
-        for i in self.repeat3000:
+
+@ATTRIBUTE_TREES
+def test_attribute_assign_int(run_mutating, fresh_root):
+    def run(root):
+        for i in range(3000):
             root.XYZ = 5
+    run_mutating(run, fresh_root)
 
-    def bench_attribute_assign_string(self, root):
-        "1 2 4"
-        for i in self.repeat3000:
+
+@ATTRIBUTE_TREES
+def test_attribute_assign_string(run_mutating, fresh_root):
+    def run(root):
+        for i in range(3000):
             root.XYZ = "5"
+    run_mutating(run, fresh_root)
 
-    @nochange
-    def bench_attribute_cached(self, root):
-        "1 2 4"
+
+@ATTRIBUTE_TREES
+def test_attribute_cached(benchmark, root):
+    def run():
         cache = root.zzzzz
-        for i in self.repeat3000:
+        for i in range(3000):
             root.zzzzz
+    benchmark(run)
 
-    @nochange
-    def bench_attributes_deep(self, root):
-        "1 2 4"
-        for i in self.repeat3000:
+
+@ATTRIBUTE_TREES
+def test_attributes_deep(benchmark, root):
+    def run():
+        for i in range(3000):
             root.zzzzz['{cdefg}a00001']
+    benchmark(run)
 
-    @nochange
-    def bench_attributes_deep_cached(self, root):
-        "1 2 4"
+
+@ATTRIBUTE_TREES
+def test_attributes_deep_cached(benchmark, root):
+    def run():
         cache1 = root.zzzzz
         cache2 = cache1['{cdefg}a00001']
-        for i in self.repeat3000:
+        for i in range(3000):
             root.zzzzz['{cdefg}a00001']
+    benchmark(run)
 
-    @nochange
-    def bench_objectpath(self, root):
-        "1 2 4"
-        path = self.objectify.ObjectPath(".zzzzz")
-        for i in self.repeat3000:
+
+@ATTRIBUTE_TREES
+def test_objectpath(benchmark, root):
+    def run():
+        path = objectify.ObjectPath(".zzzzz")
+        for i in range(3000):
             path(root)
+    benchmark(run)
 
-    @nochange
-    def bench_objectpath_deep(self, root):
-        "1 2 4"
-        path = self.objectify.ObjectPath(".zzzzz.{cdefg}a00001")
-        for i in self.repeat3000:
+
+@ATTRIBUTE_TREES
+def test_objectpath_deep(benchmark, root):
+    def run():
+        path = objectify.ObjectPath(".zzzzz.{cdefg}a00001")
+        for i in range(3000):
             path(root)
+    benchmark(run)
 
-    @nochange
-    def bench_objectpath_deep_cached(self, root):
-        "1 2 4"
+
+@ATTRIBUTE_TREES
+def test_objectpath_deep_cached(benchmark, root):
+    def run():
         cache1 = root.zzzzz
         cache2 = cache1['{cdefg}a00001']
-        path = self.objectify.ObjectPath(".zzzzz.{cdefg}a00001")
-        for i in self.repeat3000:
+        path = objectify.ObjectPath(".zzzzz.{cdefg}a00001")
+        for i in range(3000):
             path(root)
+    benchmark(run)
 
-    @with_text(text=True, utext=True, no_text=True)
-    def bench_annotate(self, root):
-        self.objectify.annotate(root)
 
-    @nochange
-    def bench_descendantpaths(self, root):
-        root.descendantpaths()
+@ALL_TREES
+@text_variants(0, 1, 2)
+def test_annotate(run_mutating, fresh_root):
+    def run(root):
+        objectify.annotate(root)
+    run_mutating(run, fresh_root)
 
-    @nochange
-    @with_text(text=True)
-    def bench_type_inference(self, root):
-        "1 2 4"
+
+@ALL_TREES
+def test_descendantpaths(benchmark, root):
+    benchmark(root.descendantpaths)
+
+
+@ATTRIBUTE_TREES
+@text_variants(1)
+def test_type_inference(benchmark, root):
+    def run():
         el = root.aaaaa
-        for i in self.repeat1000:
+        for i in range(1000):
             el.getchildren()
+    benchmark(run)
 
-    @nochange
-    @with_text(text=True)
-    def bench_type_inference_annotated(self, root):
-        "1 2 4"
+
+@ATTRIBUTE_TREES
+@text_variants(1)
+def test_type_inference_annotated(run_mutating, fresh_root):
+    def run(root):
         el = root.aaaaa
-        self.objectify.annotate(el)
-        for i in self.repeat1000:
+        objectify.annotate(el)
+        for i in range(1000):
             el.getchildren()
+    run_mutating(run, fresh_root)
 
-    @nochange
-    @children
-    def bench_elementmaker(self, children):
-        E = self.objectify.E
+
+@ALL_TREES
+def test_elementmaker(benchmark, children):
+    def run():
+        E = objectify.E
         for child in children:
             root = E.this(
                 "test",
                 E.will(
                     E.do("nothing"),
                     E.special,
-                    )
                 )
-
-if __name__ == '__main__':
-    benchbase.main(BenchMark)
+            )
+    benchmark(run)

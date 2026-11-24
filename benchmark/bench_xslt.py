@@ -1,15 +1,12 @@
-import benchbase
-from benchbase import onlylib
+import pytest
+from lxml import etree
 
+from trees import ALL_TREES
 
-############################################################
-# Benchmarks
-############################################################
+# The whole module needs lxml, so --lib=et deselects it.
+pytestmark = pytest.mark.lxml_only
 
-class XSLTBenchMark(benchbase.TreeBenchMark):
-    @onlylib('lxe')
-    def bench_xslt_document(self, root):
-        transform = self.etree.XSLT(self.etree.XML("""\
+STYLESHEET = """\
 <xsl:stylesheet version="1.0"
    xmlns:l="test"
    xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
@@ -22,9 +19,12 @@ class XSLTBenchMark(benchbase.TreeBenchMark):
     </l:result>
   </xsl:template>
 </xsl:stylesheet>
-"""))
+"""
+
+
+@ALL_TREES
+def test_xslt_document(benchmark, root):
+    def run():
+        transform = etree.XSLT(etree.XML(STYLESHEET))
         transform(root)
-
-
-if __name__ == '__main__':
-    benchbase.main(XSLTBenchMark)
+    benchmark(run)
