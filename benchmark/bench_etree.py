@@ -184,6 +184,81 @@ def test_index_slice_neg(benchmark, root):
 
 
 ############################################################
+# Walking down a deep tree
+############################################################
+
+# When lxml drops the proxy of an element, it looks for an ancestor that still
+# has a proxy and, if the tree has no document, checks the whole tree for
+# elements that still have a proxy.  A walk down a deep chain of elements drops
+# the proxy of each element behind it, so the cost of that check per element
+# adds up to a quadratic cost for the walk.  The largest depth makes that
+# visible and stays below the recursion limit of Python.  The smaller depths
+# show the cost for trees of a more usual size.
+#
+# The walk must start on a tree that is not attached to a document, and that
+# no proxy but the one of the start element refers to.  The walk frees the tree,
+# so every round needs a fresh one.
+DEEP_DEPTHS = (16, 64, 256, 2000)
+ON_DEPTHS = pytest.mark.parametrize("depth", DEEP_DEPTHS, ids=[f"depth{n}" for n in DEEP_DEPTHS])
+
+
+def _fresh_deep_chain(depth, with_leaves):
+    "Setup function for `run_mutating()` that provides a one-item list with the top of a detached chain."
+    def setup():
+        SubElement = etree.SubElement
+        root = etree.Element('root')
+        node = SubElement(root, 'node')
+        top = node
+        for _ in range(depth - 1):
+            if with_leaves:
+                SubElement(node, 'leaf')
+            node = SubElement(node, 'node')
+        root.remove(top)
+        # The list lets the benchmark drop the last reference to the top element.
+        return ([top],), {}
+    return setup
+
+
+@pytest.fixture
+def fresh_deep_chain(depth):
+    "Chain of `depth` elements that have one child each."
+    return _fresh_deep_chain(depth, with_leaves=False)
+
+
+@pytest.fixture
+def fresh_deep_chain_leaves(depth):
+    "Chain of `depth` elements that have a leaf and the next level as children."
+    return _fresh_deep_chain(depth, with_leaves=True)
+
+
+@ON_DEPTHS
+def test_deep_descend_first_child(depth, run_mutating, fresh_deep_chain):
+    def run(holder):
+        el = holder.pop()
+        for _ in range(depth - 1):
+            el = el[0]
+    run_mutating(run, fresh_deep_chain)
+
+
+@ON_DEPTHS
+def test_deep_iter(depth, run_mutating, fresh_deep_chain):
+    def run(holder):
+        for el in holder.pop().iter():
+            pass
+    run_mutating(run, fresh_deep_chain)
+
+
+@ON_DEPTHS
+def test_deep_descend_with_siblings(depth, run_mutating, fresh_deep_chain_leaves):
+    def run(holder):
+        el = holder.pop()
+        for _ in range(depth - 1):
+            leaf = el[0]
+            el = el[1]
+    run_mutating(run, fresh_deep_chain_leaves)
+
+
+############################################################
 # Creating elements
 ############################################################
 
