@@ -2,6 +2,20 @@
 lxml changelog
 ==============
 
+6.2.1 (2026-11-29)
+==================
+
+Bugs fixed
+----------
+
+* Pull parsers with a parser target failed on comments and processing instructions
+  when collecting ``comment`` or ``pi`` events since lxml 6.2.0.
+  Patch by Pierre-Yves Le Borgne.
+
+Other changes
+-------------
+
+
 6.2.0 (2026-11-27)
 ==================
 

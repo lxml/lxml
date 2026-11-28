@@ -790,7 +790,7 @@ cdef void _handleSaxTargetPI(void* ctxt, const_xmlChar* c_target,
             funicodeOrNone(c_target),
             funicodeOrEmpty(c_data))
         if context._event_filter & PARSE_EVENT_FILTER_PI:
-            context._pushEvent('pi', pi)
+            context.pushEvent('pi', pi)
     except:
         context._handleSaxException(c_ctxt)
     finally:
@@ -825,7 +825,7 @@ cdef void _handleSaxTargetComment(void* ctxt, const_xmlChar* c_data) noexcept wi
     try:
         comment = context._target._handleSaxComment(funicodeOrEmpty(c_data))
         if context._event_filter & PARSE_EVENT_FILTER_COMMENT:
-            context._pushEvent('comment', comment)
+            context.pushEvent('comment', comment)
     except:
         context._handleSaxException(c_ctxt)
     finally:
