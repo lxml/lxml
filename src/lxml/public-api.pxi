@@ -3,7 +3,11 @@
 cdef public api _Element deepcopyNodeToDocument(_Document doc, xmlNode* c_root):
     "Recursively copy the element into the document. doc is not modified."
     cdef xmlNode* c_node
-    c_node = _copyNodeToDoc(c_root, doc._c_doc)
+    names_dict = doc.lock_dict_owned()
+    try:
+        c_node = _copyNodeToDoc(c_root, doc._c_doc)
+    finally:
+        _unlockDictOwned(names_dict)
     return _elementFactory(doc, c_node)
 
 cdef public api _ElementTree elementTreeFactory(_Element context_node):
@@ -197,3 +201,13 @@ cdef public api void lock_write2(_Document doc1, _Document doc2) noexcept:
 
 cdef public api void unlock_write2(_Document doc1, _Document doc2) noexcept:
     doc1.unlock_write_with(doc2)
+
+# The names dict of a parser is shared by all documents of the parser and by parsing,
+# which use it without the lock of the document.  Lock it around libxml2 calls that look
+# up or add names in the dict of a document, e.g. xmlDictExists() or xmlSetNsProp().
+
+cdef public api void* lock_dict(_Document doc) noexcept:
+    return doc.lock_dict()
+
+cdef public api void unlock_dict(void* names_dict) noexcept:
+    _unlockDict(<python.PyObject*> names_dict)

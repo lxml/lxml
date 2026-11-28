@@ -174,7 +174,7 @@ cdef bytes _tostringC14N(element_or_tree, bint exclusive, bint with_comments, in
         doc = element._doc
         doc.lock_fakedoc()
         try:
-            c_doc = _plainFakeRootDoc(doc._c_doc, element._c_node, 0)
+            c_doc = _plainFakeRootDoc(doc, element._c_node, 0)
         except:
             doc.unlock_fakedoc()
             raise
@@ -186,7 +186,9 @@ cdef bytes _tostringC14N(element_or_tree, bint exclusive, bint with_comments, in
         c_doc = doc._c_doc
 
     try:
-        c_inclusive_ns_prefixes = _convert_ns_prefixes(c_doc.dict, inclusive_ns_prefixes) if inclusive_ns_prefixes else NULL
+        c_inclusive_ns_prefixes = (
+            _convert_ns_prefixes(doc, inclusive_ns_prefixes)
+            if inclusive_ns_prefixes else NULL)
         with nogil:
             byte_count = c14n.xmlC14NDocDumpMemory(
                 c_doc, NULL, exclusive, c_inclusive_ns_prefixes, with_comments, &c_buffer)
@@ -826,7 +828,9 @@ cdef _FilelikeWriter _create_output_buffer(
     return writer
 
 
-cdef xmlChar **_convert_ns_prefixes(tree.xmlDict* c_dict, ns_prefixes) except NULL:
+cdef xmlChar **_convert_ns_prefixes(_Document doc, ns_prefixes) except NULL:
+    """Look up the prefixes in the names dict of the document.
+    """
     cdef size_t i, num_ns_prefixes = len(ns_prefixes)
     # Need to allocate one extra memory block to handle last NULL entry
     c_ns_prefixes = <xmlChar **>python.lxml_malloc(num_ns_prefixes + 1, sizeof(xmlChar*))
@@ -835,15 +839,18 @@ cdef xmlChar **_convert_ns_prefixes(tree.xmlDict* c_dict, ns_prefixes) except NU
     i = 0
     try:
         for prefix in ns_prefixes:
-             prefix_utf = _utf8(prefix)
-             c_prefix_len = len(prefix_utf)
-             if c_prefix_len > limits.INT_MAX:
+            prefix_utf = _utf8(prefix)
+            c_prefix_len = len(prefix_utf)
+            if c_prefix_len > limits.INT_MAX:
                 raise ValueError("Prefix too long")
-             c_prefix = tree.xmlDictExists(c_dict, _xcstr(prefix_utf), <int> c_prefix_len)
-             if c_prefix:
-                 # unknown prefixes do not need to get serialised
-                 c_ns_prefixes[i] = <xmlChar*>c_prefix
-                 i += 1
+            names_dict = doc.lock_dict()
+            c_prefix = tree.xmlDictExists(
+                doc._c_doc.dict, _xcstr(prefix_utf), <int> c_prefix_len)
+            _unlockDict(names_dict)
+            if c_prefix:
+                # unknown prefixes do not need to get serialised
+                c_ns_prefixes[i] = <xmlChar*>c_prefix
+                i += 1
     except:
         python.lxml_free(c_ns_prefixes)
         raise
@@ -866,10 +873,10 @@ cdef _tofilelikeC14N(f, _Element element, bint exclusive, bint with_comments,
     doc.lock_fakedoc()
     try:
         c_base_doc = element._c_node.doc
-        c_doc = _fakeRootDoc(c_base_doc, element._c_node)
+        c_doc = _fakeRootDoc(doc, element._c_node)
 
         c_inclusive_ns_prefixes = (
-            _convert_ns_prefixes(c_doc.dict, inclusive_ns_prefixes)
+            _convert_ns_prefixes(doc, inclusive_ns_prefixes)
             if inclusive_ns_prefixes else NULL)
 
         f = _getFSPathOrObject(f)
