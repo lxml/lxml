@@ -469,6 +469,14 @@ class EtreeEntityParseFailureTest(unittest.TestCase):
         # Only look at the event names since the elements of the failed entity no longer exist.
         self.assertEqual(["start"], [event for event, _ in parser.read_events()])
 
+    def test_entity_parse_failure_not_resolved(self):
+        # libxml2 also parses the internal entities that it does not substitute.
+        parser = self.etree.XMLPullParser(events=("start", "end"), resolve_entities=False)
+        with self.assertRaises(self.etree.XMLSyntaxError):
+            parser.feed("<!DOCTYPE r [ <!ENTITY e \"<item><name>zz</name></item><x>\"> ]><r>&e;</r>")
+        # Only look at the event names since the elements of the failed entity no longer exist.
+        self.assertEqual(["start"], [event for event, _ in parser.read_events()])
+
     def test_entity_parse_unfinished_document(self):
         parser = self.etree.XMLPullParser(events=("start", "end"))
         parser.feed("<!DOCTYPE r [ <!ENTITY e '<a/>'> ]><r>&e;")

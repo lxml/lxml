@@ -240,9 +240,9 @@ cdef class _SaxParserContext(_ParserContext):
     @cython.inline
     cdef bint _isRetainingEvents(self):
         cdef xmlparser.xmlParserCtxt* c_ctxt = self._c_ctxt
-        if (c_ctxt.inputNr > 1 and c_ctxt.options & xmlparser.XML_PARSE_NOENT
-                or _isParsingEntityInSeparateContext(c_ctxt)):
+        if c_ctxt.inputNr > 1 or _isParsingEntityInSeparateContext(c_ctxt):
             # libxml2 has started parsing a parsed (external) entity. Collect events until it's finished.
+            # Internal entities are also parsed when they are not substituted (no XML_PARSE_NOENT).
             if self._pending_events is None:
                 self._pending_events = []
             return True

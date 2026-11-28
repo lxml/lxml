@@ -72,6 +72,11 @@ Bugs fixed
   that are referenced more than once.
   Patch by Pierre-Yves Le Borgne.
 
+* GHSA-59qx-3jjv-x996: The fix in lxml 6.2.0 did not cover parsers with ``resolve_entities=False``.
+  libxml2 also parses the internal entities that it does not substitute, and ``iterparse()`` and
+  ``XMLPullParser`` could still crash on such entities that fail to parse.
+  Patch by Pierre-Yves Le Borgne.
+
 Other changes
 -------------
 
