@@ -6038,6 +6038,15 @@ class XMLPullParserTest(unittest.TestCase):
         root = parser.close()
         self.assertEqual('root', root.tag)
 
+    def test_pull_from_tree_builder_comments_pis(self):
+        parser = self.etree.XMLPullParser(
+            ['comment', 'pi'], target=etree.TreeBuilder(insert_comments=True, insert_pis=True))
+        events = parser.read_events()
+
+        parser.feed('<root><!--c--><?p d?></root>')
+        root = parser.close()
+        self.assertEqual([('comment', root[0]), ('pi', root[1])], list(events))
+
     def test_pull_from_tree_builder_subclass(self):
         class Target(etree.TreeBuilder):
             def end(self, tag):
