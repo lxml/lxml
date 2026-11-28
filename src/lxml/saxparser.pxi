@@ -237,6 +237,11 @@ cdef class _SaxParserContext(_ParserContext):
             self._matcher.cacheTags(self._doc, force_into_dict=True)
         return 0
 
+    cdef int cleanup(self) except -1:
+        # Forget the events of a document that failed to parse, before the parser gets reused.
+        self._discardPendingEvents()
+        return _ParserContext.cleanup(self)
+
     @cython.inline
     cdef bint _isRetainingEvents(self):
         cdef xmlparser.xmlParserCtxt* c_ctxt = self._c_ctxt
@@ -365,13 +370,20 @@ cdef class _SaxParserContext(_ParserContext):
             self._flushPendingEvents()
 
     @cython.final
+    cdef int _discardPendingEvents(self) except -1:
+        """Forget the postponed events and the stacks of unclosed elements and namespaces.
+        """
+        self._pending_events = None
+        del self._end_node_stack[:]
+        del self._ns_stack[:]
+        return 0
+
+    @cython.final
     cdef void _handleSaxException(self, xmlparser.xmlParserCtxt* c_ctxt) noexcept:
         _abortParser(c_ctxt)
         # Delete pending events to prevent accessing incomplete state.
         self.events_iterator.abort()
-        self._pending_events = None
-        del self._end_node_stack[:]
-        del self._ns_stack[:]
+        self._discardPendingEvents()
         self._store_raised()
 
 

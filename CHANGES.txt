@@ -77,6 +77,10 @@ Bugs fixed
   ``XMLPullParser`` could still crash on such entities that fail to parse.
   Patch by Pierre-Yves Le Borgne.
 
+* GHSA-59qx-3jjv-x996: An ``XMLPullParser`` that was fed again after a parse error reported
+  left-over events of the failed document, which could refer to elements that were already freed.
+  Patch by Pierre-Yves Le Borgne.
+
 Other changes
 -------------
 

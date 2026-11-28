@@ -6090,6 +6090,20 @@ class XMLPullParserTest(unittest.TestCase):
         root = parser.close()
         self.assertEqual('root-huhu', root.tag)
 
+    def test_pull_after_parse_error(self):
+        parser = self.etree.XMLPullParser(['start', 'end'])
+        with self.assertRaises(self.etree.XMLSyntaxError):
+            parser.feed('<!DOCTYPE r [ <!ENTITY e "<a/>"> ]><r>&e;</b>')
+        # Keep the elements of the failed document alive.
+        failed_events = list(parser.read_events())
+        self.assertEqual('r', failed_events[0][1].tag)
+
+        parser.feed('<root/>')
+        root = parser.close()
+        self.assertEqual('root', root.tag)
+        self.assert_event_tags(
+            parser.read_events(), [('start', 'root'), ('end', 'root')])
+
 
 def test_suite():
     suite = unittest.TestSuite()
