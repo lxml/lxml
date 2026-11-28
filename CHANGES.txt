@@ -53,6 +53,10 @@ Bugs fixed
 
 * LP#2165904: Content of PIs and comments set through their ``.text`` property was not validated.
 
+* Pull parsers with a parser target failed on comments and processing instructions
+  when collecting ``comment`` or ``pi`` events since lxml 6.2.0.
+  Patch by Pierre-Yves Le Borgne.
+
 * A few out-of-memory cases now raise ``MemoryError`` with libxml2 2.13+.
 
 * GH#535: ``element.classes.toggle()`` in ``lxml.html`` did not remove all occurrences
