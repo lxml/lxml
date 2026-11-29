@@ -245,7 +245,7 @@ cdef class _SaxParserContext(_ParserContext):
     @cython.inline
     cdef bint _isRetainingEvents(self):
         cdef xmlparser.xmlParserCtxt* c_ctxt = self._c_ctxt
-        if c_ctxt.inputNr > 1 or _isParsingEntityInSeparateContext(c_ctxt):
+        if c_ctxt.inputNr > 1 or (tree.LIBXML_VERSION < 21300 and _isParsingEntityInSeparateContext(c_ctxt)):
             # libxml2 has started parsing a parsed (external) entity. Collect events until it's finished.
             # Internal entities are also parsed when they are not substituted (no XML_PARSE_NOENT).
             if self._pending_events is None:
@@ -274,7 +274,7 @@ cdef class _SaxParserContext(_ParserContext):
         cdef _Element root
         if self._root is None:
             # libxml2 < 2.13 replaces the root element by a temporary node while parsing an entity.
-            if not _isParsingEntityInSeparateContext(self._c_ctxt):
+            if not (tree.LIBXML_VERSION < 21300 and _isParsingEntityInSeparateContext(self._c_ctxt)):
                 root = self._doc.getroot()
                 if root is not None and root._c_node.type == tree.XML_ELEMENT_NODE:
                     self._root = root
@@ -349,7 +349,7 @@ cdef class _SaxParserContext(_ParserContext):
 
     @cython.final
     cdef int _flushPendingEvents(self) except -1:
-        if self._discardEventsOfFailedEntities():
+        if tree.LIBXML_VERSION < 21300 and self._discardEventsOfFailedEntities():
             return 0
         events_queue = self.events_iterator._events
         # The pending events queue shouldn't change while processing it,
