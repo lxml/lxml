@@ -307,6 +307,28 @@ class ETreeSaxTestCase(HelperTestCase):
         self.assertEqual(b'<a>text<b>inner</b>ta il<?pi data?>end</a>',
                          etree.tostring(handler.etree))
 
+    def test_etree_sax_characters_subclass_appends_nodes(self):
+        class Handler(sax.ElementTreeContentHandler):
+            def comment(self, data):
+                self._element_stack[-1].append(etree.Comment(data))
+
+        handler = Handler()
+        handler.startDocument()
+        handler.startElement('a', {})
+        handler.characters('one')
+        handler.comment('c')
+        handler.characters('two')
+        handler.startElement('b', {})
+        handler.endElement('b')
+        handler.characters('three')
+        handler.comment('d')
+        handler.characters('four')
+        handler.endElement('a')
+        handler.endDocument()
+
+        self.assertEqual(b'<a>one<!--c-->two<b/>three<!--d-->four</a>',
+                         etree.tostring(handler.etree))
+
     def test_etree_sax_characters_outside_root(self):
         handler = sax.ElementTreeContentHandler()
         handler.startDocument()
