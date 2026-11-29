@@ -5,15 +5,19 @@ lxml changelog
 6.2.1 (2026-11-29)
 ==================
 
+This release fixes target parsing regressions in lxml 6.2.0.
+
 Bugs fixed
 ----------
 
-* Pull parsers with a parser target failed on comments and processing instructions
+* GH#620: Pull parsers with a parser target failed on comments and processing instructions
   when collecting ``comment`` or ``pi`` events since lxml 6.2.0.
   Patch by Pierre-Yves Le Borgne.
 
-Other changes
--------------
+* LP#2178248: The parser target's ``.start()`` callback method stopped receiving a namespace
+  mapping dict in lxml 6.2.0 if no ``.end_ns()`` method was also provided.
+
+* LP#2178276: The sdist was missing from the Github release upload.
 
 
 6.2.0 (2026-11-27)
