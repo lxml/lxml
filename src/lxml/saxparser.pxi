@@ -442,17 +442,12 @@ cdef void _handleSaxStart(
                 if event_filter & PARSE_EVENT_FILTER_START_NS:
                     for prefix_uri_tuple in declared_namespaces:
                         context.pushEvent("start-ns", prefix_uri_tuple)
-
-                if not (event_filter & PARSE_EVENT_FILTER_END_NS):
-                    declared_namespaces = None
-
-            elif event_filter & PARSE_EVENT_FILTER_END_NS:
-                # Must push something to allow popping it.
-                declared_namespaces = NO_SAX_NAMESPACES
             else:
-                declared_namespaces = None
-        else:
-            declared_namespaces = None
+                declared_namespaces = NO_SAX_NAMESPACES
+
+            if event_filter & PARSE_EVENT_FILTER_END_NS:
+                # Must push something to allow popping it.
+                context._ns_stack.append(declared_namespaces)
 
         context._origSaxStart(c_ctxt, c_localname, c_prefix, c_namespace,
                               c_nb_namespaces, c_namespaces, c_nb_attributes,
@@ -467,9 +462,8 @@ cdef void _handleSaxStart(
                 raise MemoryError()
 
         if event_filter & (PARSE_EVENT_FILTER_START |
-                           PARSE_EVENT_FILTER_END |
-                           PARSE_EVENT_FILTER_END_NS):
-            _pushSaxStartEvent(context, c_ctxt, c_namespace, c_localname, None, declared_namespaces)
+                           PARSE_EVENT_FILTER_END):
+            _pushSaxStartEvent(context, c_ctxt, c_namespace, c_localname)
     except:
         context._handleSaxException(c_ctxt)
     finally:
@@ -552,11 +546,13 @@ cdef void _handleSaxTargetStart(
         else:
             element = None
 
-        if event_filter & (PARSE_EVENT_FILTER_START |
-                           PARSE_EVENT_FILTER_END |
-                           PARSE_EVENT_FILTER_END_NS) or declared_namespaces is not None:
-            _pushSaxStartEvent(context, c_ctxt, c_namespace,
-                               c_localname, element, declared_namespaces)
+        if declared_namespaces is not None:
+            # Could do this earlier but it's better to call target.start() first and
+            # then create the start/end events in whatever state that leaves us.
+            context._ns_stack.append(declared_namespaces)
+
+        if event_filter & PARSE_EVENT_FILTER_START:
+            _pushTargetSaxStartEvent(context, c_namespace, c_localname, element)
     except:
         context._handleSaxException(c_ctxt)
     finally:
@@ -579,9 +575,10 @@ cdef void _handleSaxStartNoNs(void* ctxt, const_xmlChar* c_name,
             c_name = tree.xmlDictLookup(c_ctxt.dict, c_name, -1)
             if c_name is NULL:
                 raise MemoryError()
-        if context._event_filter & (PARSE_EVENT_FILTER_END |
-                                    PARSE_EVENT_FILTER_START):
-            _pushSaxStartEvent(context, c_ctxt, NULL, c_name, None, None)
+
+        if context._event_filter & (PARSE_EVENT_FILTER_START |
+                                    PARSE_EVENT_FILTER_END):
+            _pushSaxStartEvent(context, c_ctxt, NULL, c_name)
     except:
         context._handleSaxException(c_ctxt)
     finally:
@@ -606,9 +603,8 @@ cdef void _handleSaxTargetStartNoNs(void* ctxt, const_xmlChar* c_name,
         element = _callTargetSaxStart(
             context, c_ctxt, funicode(c_name),
             attrib, IMMUTABLE_EMPTY_MAPPING)
-        if context._event_filter & (PARSE_EVENT_FILTER_END |
-                                    PARSE_EVENT_FILTER_START):
-            _pushSaxStartEvent(context, c_ctxt, NULL, c_name, element, None)
+        if context._event_filter & PARSE_EVENT_FILTER_START:
+            _pushTargetSaxStartEvent(context, NULL, c_name, element)
     except:
         context._handleSaxException(c_ctxt)
     finally:
@@ -630,24 +626,22 @@ cdef _callTargetSaxStart(_SaxParserContext context,
 cdef int _pushSaxStartEvent(_SaxParserContext context,
                             xmlparser.xmlParserCtxt* c_ctxt,
                             const_xmlChar* c_href,
-                            const_xmlChar* c_name,
-                            node, declared_namespaces) except -1:
-    if declared_namespaces is not None:
-        context._ns_stack.append(declared_namespaces)
+                            const_xmlChar* c_name) except -1:
     if (context._matcher is None or
             context._matcher.matchesNsTag(c_href, c_name)):
-        if node is not None or context._target is not None:
-            # Trust whatever 'node' the target gave us.
-            if context._event_filter & PARSE_EVENT_FILTER_START:
-                context.pushEvent('start', node)
-            if (context._target is None and
-                    context._event_filter & PARSE_EVENT_FILTER_END):
-                context._end_node_stack.append(node)
-        else:
-            assert context._doc is not None
-            if context._event_filter & (PARSE_EVENT_FILTER_START |
-                                        PARSE_EVENT_FILTER_END):
-                context.pushStartEndEvents(c_ctxt.node)
+        assert context._doc is not None
+        context.pushStartEndEvents(c_ctxt.node)
+    return 0
+
+
+cdef int _pushTargetSaxStartEvent(_SaxParserContext context,
+                                  const_xmlChar* c_href,
+                                  const_xmlChar* c_name,
+                                  node) except -1:
+    if (context._matcher is None or
+            context._matcher.matchesNsTag(c_href, c_name)):
+        # Trust whatever 'node' the target gave us.
+        context.pushEvent('start', node)
     return 0
 
 
