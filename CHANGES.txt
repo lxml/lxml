@@ -212,6 +212,40 @@ Other changes
 * Built using Cython 3.2.5.
 
 
+6.2.1 (2026-11-29)
+==================
+
+This release fixes regressions in lxml 6.2.0 and covers more edge cases for its security fixes.
+Upgrading is recommended.
+
+Bugs fixed
+----------
+
+* GH#620: Pull parsers with a parser target failed on comments and processing instructions
+  when collecting ``comment`` or ``pi`` events since lxml 6.2.0.
+  Patch by Pierre-Yves Le Borgne.
+
+* LP#2178248: The parser target's ``.start()`` callback method stopped receiving a namespace
+  mapping dict in lxml 6.2.0 if no ``.end_ns()`` method was also provided.
+
+* GHSA-59qx-3jjv-x996, GH#619: The fix in lxml 6.2.0 did not work with libxml2 < 2.13, which parses entities
+  in a separate parser context.  ``iterparse()`` and ``XMLPullParser`` could still crash with it
+  on entities that fail to parse, but also on comments and PIs in entities and on entities
+  that are referenced more than once.
+  Patch by Pierre-Yves Le Borgne.
+
+* GHSA-59qx-3jjv-x996, GH#619: The fix in lxml 6.2.0 did not cover parsers with ``resolve_entities=False``.
+  libxml2 also parses the internal entities that it does not substitute, and ``iterparse()`` and
+  ``XMLPullParser`` could still crash on such entities that fail to parse.
+  Patch by Pierre-Yves Le Borgne.
+
+* GHSA-59qx-3jjv-x996, GH#619: An ``XMLPullParser`` that was fed again after a parse error reported
+  left-over events of the failed document, which could refer to elements that were already freed.
+  Patch by Pierre-Yves Le Borgne.
+
+* LP#2178276: The sdist was missing from the Github release upload.
+
+
 6.2.0 (2026-11-27)
 ==================
 

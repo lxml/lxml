@@ -1140,6 +1140,35 @@ class ETreeOnlyTestCase(HelperTestCase):
         # FIXME: would be nice to get some errors logged ...
         #self.assertTrue(len(parser.error_log) > 0, "error log is empty")
 
+    def test_parser_target_start_nsmap(self):
+        # target.start() must always report the nsmap, regardless of the "*-ns" methods.
+        # See https://bugs.launchpad.net/lxml/+bug/2178248
+        nsmaps = []
+
+        class SimpleTarget:
+            def start(self, tag, attrib, nsmap):
+                nsmaps.append(dict(nsmap))
+            def end(self, tag):
+                pass
+            def close(self):
+                pass
+
+        class TargetWithStartNs(SimpleTarget):
+            def start_ns(self, prefix, uri):
+                pass
+
+        class TargetWithEndNs(SimpleTarget):
+            def end_ns(self, prefix):
+                pass
+
+        xml = b'<C xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:a="1"/>'
+
+        for target in (SimpleTarget(), TargetWithStartNs(), TargetWithEndNs()):
+            del nsmaps[:]
+            with self.subTest(target=target.__class__.__name__):
+                self.etree.fromstring(xml, self.etree.XMLParser(target=target))
+                self.assertEqual(nsmaps, [{'xsi': "http://www.w3.org/2001/XMLSchema-instance"}])
+
     def test_elementtree_parser_target_type_error(self):
         assertEqual = self.assertEqual
         assertFalse  = self.assertFalse
