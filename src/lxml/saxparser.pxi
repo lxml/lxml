@@ -491,9 +491,10 @@ cdef void _handleSaxTargetStart(
 
     cdef int event_filter = context._event_filter
     cdef int sax_event_filter = context._target._sax_event_filter
+    target_nsmap = IMMUTABLE_EMPTY_MAPPING
     try:
         if (event_filter & PARSE_EVENT_FILTER_START_NS or
-                sax_event_filter & (SAX_EVENT_START_NS | SAX_EVENT_END_NS)):
+                sax_event_filter & (SAX_EVENT_START | SAX_EVENT_START_NS | SAX_EVENT_END_NS)):
             if c_nb_namespaces:
                 declared_namespaces = _build_prefix_uri_list(
                     context, c_nb_namespaces, c_namespaces)
@@ -506,10 +507,13 @@ cdef void _handleSaxTargetStart(
                     for prefix, uri in declared_namespaces:
                         context._target._handleSaxStartNs(prefix, uri)
 
+                if sax_event_filter & SAX_EVENT_START:
+                    target_nsmap = dict(declared_namespaces)
+
                 if not ((event_filter & PARSE_EVENT_FILTER_END_NS) | (sax_event_filter & SAX_EVENT_END_NS)):
                     declared_namespaces = None
 
-            elif event_filter & PARSE_EVENT_FILTER_END_NS or sax_event_filter & SAX_EVENT_END_NS:
+            elif (event_filter & PARSE_EVENT_FILTER_END_NS) | (sax_event_filter & SAX_EVENT_END_NS):
                 # Must push something to allow popping it.
                 declared_namespaces = NO_SAX_NAMESPACES
             else:
@@ -519,7 +523,6 @@ cdef void _handleSaxTargetStart(
             # Must push something to allow popping it.
             declared_namespaces = [None] * c_nb_namespaces if c_nb_namespaces else NO_SAX_NAMESPACES
         else:
-            c_nb_namespaces = 0
             declared_namespaces = None
 
         if sax_event_filter & SAX_EVENT_START:
@@ -542,12 +545,10 @@ cdef void _handleSaxTargetStart(
                     attrib[name] = value
                     c_attributes += 5
 
-            nsmap = dict(declared_namespaces) if c_nb_namespaces and declared_namespaces is not None else IMMUTABLE_EMPTY_MAPPING
-
             element = _callTargetSaxStart(
                 context, c_ctxt,
                 _namespacedNameFromNsName(c_namespace, c_localname),
-                attrib, nsmap)
+                attrib, target_nsmap)
         else:
             element = None
 
