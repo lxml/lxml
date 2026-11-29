@@ -556,6 +556,13 @@ def download_library(dest_dir, location, name, version_re, filename, version=Non
                 return dest_filepath
 
     if not file_exists(dest_filepath, digest=ARCHIVE_HASHES.get(filename)):
+        try:
+            # Provide debug information if downloading retrieves something else (e.g. an HTML error page).
+            if dest_filepath.exists():
+                with dest_filepath.open(mode='rb') as f:
+                    print(f"Downloaded incorrect file {filename}: size {dest_filepath.stat().st_size}, first bytes: {f.read(20)!r}")
+        except OSError:
+            pass
         raise RuntimeError(f"File download of {filename} failed to write the correct file.")
 
     return dest_filepath
