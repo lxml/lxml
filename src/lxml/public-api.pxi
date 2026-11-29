@@ -202,9 +202,11 @@ cdef public api void lock_write2(_Document doc1, _Document doc2) noexcept:
 cdef public api void unlock_write2(_Document doc1, _Document doc2) noexcept:
     doc1.unlock_write_with(doc2)
 
-# The names dict of a parser is shared by all documents of the parser and by parsing,
-# which use it without the lock of the document.  Lock it around libxml2 calls that look
-# up or add names in the dict of a document, e.g. xmlDictExists() or xmlSetNsProp().
+# The names dict of a document is not guaranteed to be uniquely local to that document.
+# It is currently shared by all documents created by a parser and by parsing,
+# although the exact details may change in future releases.
+# To guard against concurrent dict modifications, lock the dict around libxml2 calls that
+# look up or add names in the dict of a document, e.g. xmlDictExists() or xmlSetNsProp().
 
 cdef public api void* lock_dict(_Document doc) noexcept:
     return doc.lock_dict()

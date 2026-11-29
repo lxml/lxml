@@ -1347,7 +1347,7 @@ cdef class _BaseParser:
 
     @cython.final
     cdef python.PyObject* _findDict(self, tree.xmlDict* c_dict) noexcept:
-        """Return the names dict of this parser that is 'c_dict' (borrowed), or NULL.
+        """Return the (borrowed) '_ParserDictionary' of this parser that owns 'c_dict', or NULL.
         """
         if (self._parser_context is not None and
                 self._parser_context._dict._c_dict is c_dict):
