@@ -1070,6 +1070,21 @@ class ETreeOnlyTestCase(HelperTestCase):
                 elem.clear()
         self.assertFalse(found)
 
+    def test_iterparse_entity_comment_pi(self):
+        element_names = []
+
+        class Lookup(etree.CustomElementClassLookup):
+            def lookup(self, node_type, document, namespace, name):
+                if node_type == 'element':
+                    element_names.append(name)
+
+        xml = b'<!DOCTYPE r [ <!ENTITY e "<!--c--><?p d?>"> ]><r>&e;</r>'
+        events = etree.iterparse(BytesIO(xml), events=("comment", "pi"))
+        events.set_element_class_lookup(Lookup())
+        self.assertEqual(["c", "d"], [node.text for _event, node in events])
+        # libxml2 < 2.13 replaces the root element by a temporary one while parsing the entity.
+        self.assertEqual({"r"}, set(element_names))
+
     def test_parser_encoding_unknown(self):
         self.assertRaises(
             LookupError, self.etree.XMLParser, encoding="hopefully unknown")
@@ -6074,6 +6089,20 @@ class XMLPullParserTest(unittest.TestCase):
         self.assertFalse(list(events))
         root = parser.close()
         self.assertEqual('root-huhu', root.tag)
+
+    def test_pull_after_parse_error(self):
+        parser = self.etree.XMLPullParser(['start', 'end'])
+        with self.assertRaises(self.etree.XMLSyntaxError):
+            parser.feed('<!DOCTYPE r [ <!ENTITY e "<a/>"> ]><r>&e;</b>')
+        # Keep the elements of the failed document alive.
+        failed_events = list(parser.read_events())
+        self.assertEqual('r', failed_events[0][1].tag)
+
+        parser.feed('<root/>')
+        root = parser.close()
+        self.assertEqual('root', root.tag)
+        self.assert_event_tags(
+            parser.read_events(), [('start', 'root'), ('end', 'root')])
 
 
 def test_suite():
