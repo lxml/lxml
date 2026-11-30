@@ -72,6 +72,27 @@ class TestRewriteLinks(unittest.TestCase):
         self.assertEqual(doc.find('.//style').text, '')
         self.assertNotIn('style', doc.find('.//div').attrib)
 
+    def test_make_links_absolute_keeps_base_href_when_not_resolving_it(self):
+        doc = html.fromstring(
+            '<html><head><base href="http://cdn.example.net/x/"></head>'
+            '<body><a href="a">A</a></body></html>')
+        doc.make_links_absolute('http://example.com/page', resolve_base_href=False)
+        self.assertEqual(doc.find('.//a').get('href'), 'http://example.com/a')
+        self.assertEqual(
+            doc.find('.//base').get('href'), 'http://cdn.example.net/x/')
+
+    def test_make_links_absolute_handle_failures_covers_base_href(self):
+        for handle_failures, expected in [('ignore', 'http://example.com/a'),
+                                          ('discard', None)]:
+            doc = html.fromstring(
+                '<html><head><base href="http://[bad/"></head>'
+                '<body><a href="a">A</a></body></html>')
+            doc.make_links_absolute(
+                'http://example.com/page', handle_failures=handle_failures)
+            self.assertEqual(doc.find('.//a').get('href'), expected)
+            self.assertIsNone(doc.find('.//base'))
+
+
 def test_suite():
     suite = unittest.TestSuite()
     suite.addTests([doctest.DocFileSuite('test_rewritelinks.txt')])
