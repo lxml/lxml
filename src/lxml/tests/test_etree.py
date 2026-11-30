@@ -626,6 +626,19 @@ class ETreeOnlyTestCase(HelperTestCase):
         pi = ProcessingInstruction('abc', 'def')
         self.assertRaises(ValueError, setattr, pi, 'text', "xyz?>zyx")
 
+    def test_pi_target(self):
+        ProcessingInstruction = self.etree.ProcessingInstruction
+        tostring = self.etree.tostring
+        self.assertRaises(ValueError, ProcessingInstruction, "x?><evil/><?y")
+        self.assertRaises(ValueError, ProcessingInstruction, "xml")
+        pi = ProcessingInstruction('abc', 'def')
+        pi.target = 'xyz'
+        self.assertEqual(pi.target, 'xyz')
+        self.assertRaises(ValueError, setattr, pi, 'target', "x?><evil/><?y")
+        self.assertRaises(ValueError, setattr, pi, 'target', "a b")
+        self.assertRaises(ValueError, setattr, pi, 'target', "xml")
+        self.assertEqual(b'<?xyz def?>', tostring(pi))
+
     def test_pi_parse(self):
         XML = self.etree.XML
         root = XML(b"<test><?mypi my test ?></test>")
@@ -1029,6 +1042,62 @@ class ETreeOnlyTestCase(HelperTestCase):
         self.assertEqual(b'<root><![CDATA[test]]></root>',
                           tostring(context.root))
 
+    def test_iterparse_wellformed_entity(self):
+        xml_with_entity = b"""\
+        <!DOCTYPE r [ <!ENTITY e "<item a1='v1'><name>zz</name></item>"> ]>
+        <r>&e;</r>
+        """
+        found = []
+        for _event, elem in etree.iterparse(BytesIO(xml_with_entity), tag="item"):
+            found.append((elem.tag, elem.get("a1"), elem.findtext("name")))
+            elem.clear()
+        self.assertTrue(found)
+
+    def test_iterparse_nonwellformed_entity(self):
+        # https://github.com/lxml/lxml/security/advisories/GHSA-59qx-3jjv-x996
+        broken_entity_xml = b"""\
+        <!DOCTYPE r [ <!ENTITY e "<item a1='v1'><name>zz</name></item><x>"> ]>
+        <r>&e;</r>
+        """
+        found = []
+        with self.assertRaises(self.etree.XMLSyntaxError):
+            for _event, elem in etree.iterparse(BytesIO(broken_entity_xml), tag="item"):
+                # reads freed xmlNode/xmlAttr
+                found.append((elem.tag, elem.get("a1"), elem.findtext("name")))
+                # frees them again
+                elem.clear()
+        self.assertFalse(found)
+
+    def test_iterparse_nonwellformed_entity_large(self):
+        # https://github.com/lxml/lxml/security/advisories/GHSA-59qx-3jjv-x996
+        broken_entity_xml = b"""\
+        <!DOCTYPE r [ <!ENTITY e "<item a1='v1'>%s</item><x>"> ]>
+        <r>&e;</r>
+        """ % (b'<name>zz</name>' * 100)
+        found = []
+        with self.assertRaises(self.etree.XMLSyntaxError):
+            for _event, elem in etree.iterparse(BytesIO(broken_entity_xml), tag="item", chunk_size=100):
+                # reads freed xmlNode/xmlAttr
+                found.append((elem.tag, elem.get("a1"), elem.findtext("name")))
+                # frees them again
+                elem.clear()
+        self.assertFalse(found)
+
+    def test_iterparse_entity_comment_pi(self):
+        element_names = []
+
+        class Lookup(etree.CustomElementClassLookup):
+            def lookup(self, node_type, document, namespace, name):
+                if node_type == 'element':
+                    element_names.append(name)
+
+        xml = b'<!DOCTYPE r [ <!ENTITY e "<!--c--><?p d?>"> ]><r>&e;</r>'
+        events = etree.iterparse(BytesIO(xml), events=("comment", "pi"))
+        events.set_element_class_lookup(Lookup())
+        self.assertEqual(["c", "d"], [node.text for _event, node in events])
+        # libxml2 < 2.13 replaces the root element by a temporary one while parsing the entity.
+        self.assertEqual({"r"}, set(element_names))
+
     def test_parser_encoding_unknown(self):
         self.assertRaises(
             LookupError, self.etree.XMLParser, encoding="hopefully unknown")
@@ -1083,6 +1152,35 @@ class ETreeOnlyTestCase(HelperTestCase):
         self.assertEqual(root[0][0].tag, "othertag")
         # FIXME: would be nice to get some errors logged ...
         #self.assertTrue(len(parser.error_log) > 0, "error log is empty")
+
+    def test_parser_target_start_nsmap(self):
+        # target.start() must always report the nsmap, regardless of the "*-ns" methods.
+        # See https://bugs.launchpad.net/lxml/+bug/2178248
+        nsmaps = []
+
+        class SimpleTarget:
+            def start(self, tag, attrib, nsmap):
+                nsmaps.append(dict(nsmap))
+            def end(self, tag):
+                pass
+            def close(self):
+                pass
+
+        class TargetWithStartNs(SimpleTarget):
+            def start_ns(self, prefix, uri):
+                pass
+
+        class TargetWithEndNs(SimpleTarget):
+            def end_ns(self, prefix):
+                pass
+
+        xml = b'<C xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:a="1"/>'
+
+        for target in (SimpleTarget(), TargetWithStartNs(), TargetWithEndNs()):
+            del nsmaps[:]
+            with self.subTest(target=target.__class__.__name__):
+                self.etree.fromstring(xml, self.etree.XMLParser(target=target))
+                self.assertEqual(nsmaps, [{'xsi': "http://www.w3.org/2001/XMLSchema-instance"}])
 
     def test_elementtree_parser_target_type_error(self):
         assertEqual = self.assertEqual
@@ -2049,6 +2147,19 @@ class ETreeOnlyTestCase(HelperTestCase):
         self.assertRaises(ValueError, Entity, '#abc')
         self.assertRaises(ValueError, Entity, '#xxyz')
 
+    def test_entity_name(self):
+        Entity = self.etree.Entity
+        tostring = self.etree.tostring
+        entity = Entity('test')
+        entity.name = 'other'
+        self.assertEqual(entity.text, '&other;')
+        entity.name = '#x1768'
+        self.assertEqual(entity.text, '&#x1768;')
+        self.assertRaises(ValueError, setattr, entity, 'name', 'a b c')
+        self.assertRaises(ValueError, setattr, entity, 'name', 'a<evil/>')
+        self.assertRaises(ValueError, setattr, entity, 'name', '#abc')
+        self.assertEqual(b'&#x1768;', tostring(entity))
+
     def test_cdata(self):
         CDATA = self.etree.CDATA
         Element = self.etree.Element
@@ -2150,6 +2261,20 @@ class ETreeOnlyTestCase(HelperTestCase):
         self.assertEqual('test]]>',
                           root.text)
         self.assertEqual(b'<root><![CDATA[test]]]]><![CDATA[>]]></root>',
+                          tostring(root))
+
+    def test_cdata_end_bracket(self):
+        # Tests that a trailing ']' in CDATA is handled correctly.
+        CDATA = self.etree.CDATA
+        Element = self.etree.Element
+        tostring = self.etree.tostring
+
+        root = Element("root")
+        root.text = CDATA('test]')
+
+        self.assertEqual('test]',
+                          root.text)
+        self.assertEqual(b'<root><![CDATA[test]]]></root>',
                           tostring(root))
 
     # TypeError in etree, AssertionError in ElementTree;
@@ -6027,6 +6152,15 @@ class XMLPullParserTest(unittest.TestCase):
         root = parser.close()
         self.assertEqual('root', root.tag)
 
+    def test_pull_from_tree_builder_comments_pis(self):
+        parser = self.etree.XMLPullParser(
+            ['comment', 'pi'], target=etree.TreeBuilder(insert_comments=True, insert_pis=True))
+        events = parser.read_events()
+
+        parser.feed('<root><!--c--><?p d?></root>')
+        root = parser.close()
+        self.assertEqual([('comment', root[0]), ('pi', root[1])], list(events))
+
     def test_pull_from_tree_builder_subclass(self):
         class Target(etree.TreeBuilder):
             def end(self, tag):
@@ -6054,6 +6188,20 @@ class XMLPullParserTest(unittest.TestCase):
         self.assertFalse(list(events))
         root = parser.close()
         self.assertEqual('root-huhu', root.tag)
+
+    def test_pull_after_parse_error(self):
+        parser = self.etree.XMLPullParser(['start', 'end'])
+        with self.assertRaises(self.etree.XMLSyntaxError):
+            parser.feed('<!DOCTYPE r [ <!ENTITY e "<a/>"> ]><r>&e;</b>')
+        # Keep the elements of the failed document alive.
+        failed_events = list(parser.read_events())
+        self.assertEqual('r', failed_events[0][1].tag)
+
+        parser.feed('<root/>')
+        root = parser.close()
+        self.assertEqual('root', root.tag)
+        self.assert_event_tags(
+            parser.read_events(), [('start', 'root'), ('end', 'root')])
 
 
 def test_suite():
