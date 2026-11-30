@@ -536,7 +536,7 @@ is written entirely in Python.
 Please contact the `mailing list`_ if you need any help.
 
 .. _Cython: http://cython.org/
-.. _`code that Cython accepts`: http://docs.cython.org/docs/tutorial.html
+.. _`code that Cython accepts`: https://docs.cython.org/en/latest/src/tutorial/cython_tutorial.html
 
 
 How can I contribute?
