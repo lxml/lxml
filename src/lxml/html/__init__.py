@@ -841,6 +841,8 @@ def fragment_fromstring(html, create_parent=False, base_url=None,
         if not isinstance(create_parent, str):
             create_parent = 'div'
         new_root = Element(create_parent)
+        if base_url is not None:
+            new_root.getroottree().docinfo.URL = base_url
         if elements:
             if isinstance(elements[0], str):
                 new_root.text = elements[0]
