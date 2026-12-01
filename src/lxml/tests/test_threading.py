@@ -442,6 +442,7 @@ class ThreadingTestCase(HelperTestCase):
         self.assertEqual('done', result)
         self.assertEqual(['inner'], inner_results)
 
+    @needs_feature("schematron")
     def test_thread_schematron_shared(self):
         # Concurrent validations with one Schematron schema that calls XPath functions.
         XML = self.etree.XML
