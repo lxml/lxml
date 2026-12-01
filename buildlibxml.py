@@ -57,8 +57,8 @@ def build_libxml2xslt_via_vcpkg(download_dir, static_include_dirs, static_librar
         command += ["--only-downloads"]
 
     # vcpkg downloads its tools (cmake, ninja) from GitHub releases. GitHub sometimes answers
-    # with the non-standard HTTP status 618 (expired download link), which vcpkg does not
-    # retry. A new attempt gets a fresh link.
+    # with the non-standard HTTP status 618 (expired temporary download link), which vcpkg does not
+    # retry. A new attempt gets a fresh redirect link.
     for retry_after_seconds in (10, 30, 60, None):
         try:
             subprocess.run(command, check=True)
