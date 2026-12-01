@@ -1444,6 +1444,30 @@ class ETreeXSLTExtFuncTestCase(HelperTestCase):
         self.assertEqual(self._rootstring(result),
                           b'<A>X</A>')
 
+    def test_extension_appends_to_element_input(self):
+        # The input element is not the root element, so its children belong to a temporary
+        # root node while the stylesheet runs, and the extension function appends to the
+        # element itself.
+        root = etree.XML('<root><a><b/></a></root>')
+        a = root[0]
+
+        def append(ctxt, elements):
+            etree.SubElement(elements[0], 'c')
+            return len(elements[0])
+
+        style = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:myns="testns"
+    exclude-result-prefixes="myns">
+  <xsl:template match="/"><A><xsl:value-of select="myns:append(*)"/></A></xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'append'): append})
+
+        self.assertEqual(b'<A>2</A>', etree.tostring(style(a)))
+        self.assertEqual(['c', 'b'], [child.tag for child in reversed(a)])
+        etree.SubElement(a, 'd')
+        self.assertEqual(['b', 'c', 'd'], [child.tag for child in a])
+
     def test_variable_result_tree_fragment(self):
         tree = self.parse('<a><b>B</b><b/></a>')
         style = self.parse('''\
