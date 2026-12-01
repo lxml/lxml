@@ -139,24 +139,6 @@ def download_and_extract_windows_binaries(destdir, arch=None):
         destfile = os.path.join(destdir, libfn)
         return libfn if os.path.exists(destfile) else None
 
-    latest_release = read_latest_release()
-
-    release_tag = latest_release['tag_name']
-    download_url = f"https://github.com/lxml/libxml2-win-binaries/releases/download/{urlquote(release_tag)}/"
-
-    arch_part = f'.{arch}.'
-    asset_files = {
-        asset['name']: (asset['size'], asset['digest'])
-        for asset in latest_release.get('assets', ())
-        if arch_part in asset['name']
-    }
-
-    lib_file_names = list(asset_files)
-    libs = {
-        libname: build_libzip_name(libname, find_max_version(libname, lib_file_names))
-        for libname in ['libxml2', 'libxslt', 'zlib', 'iconv']
-    }
-
     if not os.path.exists(destdir):
         os.makedirs(destdir)
 
