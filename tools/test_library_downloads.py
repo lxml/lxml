@@ -113,6 +113,11 @@ class VcpkgInstallTest(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         self.assertEqual(self.sleeps, [])
 
+    def test_passes_an_absolute_downloads_directory(self):
+        # Nested vcpkg processes would resolve a relative path in the vcpkg root directory.
+        command = self.install(None).call_args.args[0]
+        self.assertIn(f'--downloads-root={Path("libs").absolute()}', command)
+
 
 if __name__ == '__main__':
     unittest.main()

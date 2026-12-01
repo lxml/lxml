@@ -52,7 +52,10 @@ def build_libxml2xslt_via_vcpkg(download_dir, static_include_dirs, static_librar
 
     triplet = f'{vcpkg_arch}-windows-static-md'
     install_root = Path('build/vcpkg_installed')
-    command = ['vcpkg', 'install', f'--downloads-root={download_dir}', f'--triplet={triplet}', f'--x-install-root={install_root}']
+    # vcpkg hands the downloads directory on, as given, to the vcpkg processes that its build
+    # scripts start (e.g. to fetch ninja), and these run in the vcpkg root directory.
+    downloads_root = Path(download_dir).absolute()
+    command = ['vcpkg', 'install', f'--downloads-root={downloads_root}', f'--triplet={triplet}', f'--x-install-root={install_root}']
     if download_only:
         command += ["--only-downloads"]
 
