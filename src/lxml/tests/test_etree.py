@@ -5811,27 +5811,29 @@ class ETreeC14NTestCase(HelperTestCase):
             handle_div_end(event, element)
 
     def test_python3_problem_filebased_iterparse(self):
-        with open('test.xml', 'w+b') as f:
-            f.write(b'''<?xml version="1.0" encoding="utf-8"?> <some_ns_id:some_head_elem xmlns:some_ns_id="http://www.example.com" xmlns:xhtml="http://www.w3.org/1999/xhtml"><xhtml:div></xhtml:div></some_ns_id:some_head_elem>''')
         def handle_div_end(event, element):
             if event == 'end' and element.tag.lower() == "{http://www.w3.org/1999/xhtml}div":
                 # for ns_id, ns_uri in element.nsmap.items():
                 #     print(type(ns_id), type(ns_uri), ns_id, '=', ns_uri)
                 etree.tostring(element, method="c14n2")
-        for event, element in etree.iterparse(
-            source='test.xml',
-            events=('start', 'end')
-        ):
-            handle_div_end(event, element)
+        with tmpfile() as filename:
+            with open(filename, 'w+b') as f:
+                f.write(b'''<?xml version="1.0" encoding="utf-8"?> <some_ns_id:some_head_elem xmlns:some_ns_id="http://www.example.com" xmlns:xhtml="http://www.w3.org/1999/xhtml"><xhtml:div></xhtml:div></some_ns_id:some_head_elem>''')
+            for event, element in etree.iterparse(
+                source=filename,
+                events=('start', 'end')
+            ):
+                handle_div_end(event, element)
 
     def test_python3_problem_filebased_parse(self):
-        with open('test.xml', 'w+b') as f:
-            f.write(b'''<?xml version="1.0" encoding="utf-8"?> <some_ns_id:some_head_elem xmlns:some_ns_id="http://www.example.com" xmlns:xhtml="http://www.w3.org/1999/xhtml"><xhtml:div></xhtml:div></some_ns_id:some_head_elem>''')
+        with tmpfile() as filename:
+            with open(filename, 'w+b') as f:
+                f.write(b'''<?xml version="1.0" encoding="utf-8"?> <some_ns_id:some_head_elem xmlns:some_ns_id="http://www.example.com" xmlns:xhtml="http://www.w3.org/1999/xhtml"><xhtml:div></xhtml:div></some_ns_id:some_head_elem>''')
+            tree = etree.parse(source=filename)
         def serialize_div_element(element):
             # for ns_id, ns_uri in element.nsmap.items():
             #     print(type(ns_id), type(ns_uri), ns_id, '=', ns_uri)
             etree.tostring(element, method="c14n2")
-        tree = etree.parse(source='test.xml')
         root = tree.getroot()
         div = root.xpath('//xhtml:div', namespaces={'xhtml':'http://www.w3.org/1999/xhtml'})[0]
         serialize_div_element(div)
