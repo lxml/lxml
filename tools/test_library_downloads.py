@@ -4,6 +4,7 @@ Run with: python -m unittest discover -s tools -p test_library_downloads.py
 """
 import hashlib
 import io
+import subprocess
 import tempfile
 import unittest
 from email.message import Message
@@ -76,6 +77,41 @@ class SourceLibrariesTest(unittest.TestCase):
             'https://download.gnome.org/sources/libxml2/2.14/libxml2-2.14.6.tar.xz',
         ])
         self.assertEqual(archive.read_bytes(), b'downloaded archive')
+
+
+class VcpkgInstallTest(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(patch.stopall)
+        patch('shutil.which', return_value='vcpkg').start()
+        self.sleeps = []
+        patch('buildlibxml.time.sleep', side_effect=self.sleeps.append).start()
+
+    def install(self, *outcomes):
+        """Run the vcpkg install with the given outcomes (None or a failing exit status) in order."""
+        results = [
+            None if outcome is None else subprocess.CalledProcessError(outcome, 'vcpkg')
+            for outcome in outcomes
+        ]
+        run = patch('buildlibxml.subprocess.run', side_effect=results).start()
+        buildlibxml.build_libxml2xslt_via_vcpkg('libs', [], [], arch='win64')
+        return run
+
+    def test_retries_an_install_that_failed_to_download_a_tool(self):
+        run = self.install(1, 1, None)
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(len(self.sleeps), 2)
+
+    def test_raises_the_error_when_all_attempts_failed(self):
+        results = [subprocess.CalledProcessError(1, 'vcpkg')] * 4
+        run = patch('buildlibxml.subprocess.run', side_effect=results).start()
+        with self.assertRaises(subprocess.CalledProcessError):
+            buildlibxml.build_libxml2xslt_via_vcpkg('libs', [], [], arch='win64')
+        self.assertEqual(run.call_count, 4)
+
+    def test_does_not_wait_when_the_install_works(self):
+        run = self.install(None)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(self.sleeps, [])
 
 
 if __name__ == '__main__':
