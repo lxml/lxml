@@ -201,6 +201,30 @@ class _XmlFileTestCaseBase(HelperTestCase):
                 xf.write(el)
         self.assertXml('<älämänt Тест="Атрибут"><älämänt Тест="Атрибут"/></älämänt>')
 
+    def test_element_name_invalid(self):
+        with etree.xmlfile(self._file) as xf:
+            self.assertRaisesRegex(ValueError, "Invalid tag name 'a><b'", xf.element, 'a><b')
+            self.assertRaisesRegex(ValueError, "Invalid tag name 'na me'", xf.element, 'na me')
+            self.assertRaisesRegex(ValueError, "Invalid tag name", xf.element, '{ns}na"me')
+            with xf.element('test'):
+                pass
+        self.assertXml('<test></test>')
+
+    def test_attribute_name_invalid(self):
+        with etree.xmlfile(self._file) as xf:
+            self.assertRaisesRegex(ValueError, "Invalid attribute name 'k=\"v\" x'", xf.element, 'test', {'k="v" x': 'v'})
+            self.assertRaisesRegex(ValueError, "Invalid attribute name", xf.element, 'test', {'{ns}k>': 'v'})
+            self.assertRaisesRegex(ValueError, "Invalid attribute name 'k><x'", xf.element, 'test', **{'k><x': 'v'})
+            with xf.element('test', {'k': 'v'}):
+                pass
+        self.assertXml('<test k="v"></test>')
+
+    def test_element_name_prefixed(self):
+        with etree.xmlfile(self._file) as xf:
+            with xf.element('p:test', {'xmlns:p': 'nsURI'}):
+                pass
+        self.assertXml('<p:test xmlns:p="nsURI"></p:test>')
+
     def test_escaping(self):
         with etree.xmlfile(self._file) as xf:
             with xf.element('test'):
@@ -215,6 +239,13 @@ class _XmlFileTestCaseBase(HelperTestCase):
                 xf.write(CDATA('Ensure ]]> is escaped using separate CDATA nodes'))
         self.assertXml(
             '<test><![CDATA[Ensure ]]]]><![CDATA[> is escaped using separate CDATA nodes]]></test>')
+
+    def test_cdata_trailing_bracket(self):
+        with etree.xmlfile(self._file) as xf:
+            with xf.element('test'):
+                xf.write(CDATA('End text with bracket: ]'))
+        self.assertXml(
+            '<test><![CDATA[End text with bracket: ]]]></test>')
 
     def test_encoding(self):
         with etree.xmlfile(self._file, encoding='utf-16') as xf:
@@ -632,6 +663,15 @@ class HtmlFileTestCase(_XmlFileTestCaseBase):
                 xf.write("foo")
 
         self.assertXml('<tagname attr="&quot;misqu&#246;ted&#13124;&#78660;&quot;">foo</tagname>')
+
+    def test_html_name_invalid(self):
+        with etree.htmlfile(self._file) as xf:
+            self.assertRaisesRegex(ValueError, "Invalid HTML tag name 'p><script'", xf.element, 'p><script')
+            self.assertRaisesRegex(ValueError, "Invalid HTML attribute name 'a><script'", xf.element, 'p', {'a><script': 'v'})
+            self.assertRaisesRegex(ValueError, "Invalid HTML attribute name 'a onclick'", xf.element, 'p', {'a onclick': 'v'})
+            with xf.element('p', {'@click': 'v'}):
+                pass
+        self.assertXml('<p @click="v"></p>')
 
     def test_unescaped_script(self):
         with etree.htmlfile(self._file) as xf:

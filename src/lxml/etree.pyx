@@ -193,8 +193,10 @@ def register_namespace(prefix, uri):
     prefix_utf, uri_utf = _utf8(prefix), _utf8(uri)
     if _check_internal_prefix(prefix_utf):
         raise ValueError("Prefix format reserved for internal use")
-    _tagValidOrRaise(prefix_utf)
-    _uriValidOrRaise(uri_utf)
+    if not _prefixNameIsValid(prefix_utf):
+        raise _buildPrefixInvalidError(prefix_utf)
+    if not _uriIsValid(uri_utf):
+        raise _buildURIInvalidError(uri_utf)
     if (uri_utf == b"http://www.w3.org/XML/1998/namespace" and prefix_utf != b'xml'
             or prefix_utf == b'xml' and uri_utf != b"http://www.w3.org/XML/1998/namespace"):
         raise ValueError("Cannot change the 'xml' prefix of the XML namespace")
@@ -495,7 +497,7 @@ cdef class _ExceptionContext:
 
 
 # type of a function that steps from node to node
-ctypedef public xmlNode* (*_node_to_node_function)(xmlNode*)
+ctypedef public xmlNode* (*_node_to_node_function)(xmlNode*) noexcept nogil
 
 
 ################################################################################
@@ -1448,9 +1450,11 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
             ns, name = _getNsTag(value)
             parser = self._doc._parser
             if self._doc.ishtml():
-                _htmlTagValidOrRaise(name)
+                if not _htmlTagNameIsValid(name):
+                    raise _buildHtmlTagInvalidError(name)
             else:
-                _tagValidOrRaise(name)
+                if not _xmlTagNameIsValid(name):
+                    raise _buildXmlTagInvalidError(name)
             doc = self._doc
             doc.lock_write()
             try:
@@ -2399,7 +2403,7 @@ cdef class _ProcessingInstruction(__ContentOnlyElement):
 
         def __set__(self, value):
             _assertValidNode(self)
-            value = _utf8(value)
+            value = _as_pi_target(value)
             c_text = _xcstr(value)
             doc = self._doc
             doc.lock_write()
@@ -2465,9 +2469,7 @@ cdef class _Entity(__ContentOnlyElement):
 
         def __set__(self, value):
             _assertValidNode(self)
-            value_utf = _utf8(value)
-            if b'&' in value_utf or b';' in value_utf:
-                raise ValueError, f"Invalid entity name '{value}'"
+            value_utf = _as_entity_name(value)
             doc = self._doc
             doc.lock_write()
             tree.xmlNodeSetName(self._c_node, _xcstr(value_utf))
@@ -2534,7 +2536,8 @@ cdef class QName:
             if ns_utf is None:
                 ns_utf = tag_utf # case 1: namespace ended up as tag name
             tag_utf = _utf8(tag)
-        _tagValidOrRaise(tag_utf)
+        if not _xmlTagNameIsValid(tag_utf):
+            raise _buildXmlTagInvalidError(tag_utf)
         self.localname = (<bytes>tag_utf).decode('utf8')
         if ns_utf is None:
             self.namespace = None
@@ -3684,11 +3687,7 @@ def ProcessingInstruction(target, text=None):
     ProcessingInstruction element factory. This factory function creates a
     special element that will be serialized as an XML processing instruction.
     """
-    target = _utf8(target)
-    _tagValidOrRaise(target)
-    if target.lower() == b'xml':
-        raise ValueError, f"Invalid PI name '{target}'"
-
+    target = _as_pi_target(target)
     text = _as_pi_text(text)
 
     c_doc = _newXMLDoc()
@@ -3700,6 +3699,15 @@ def ProcessingInstruction(target, text=None):
     return _elementFactory(doc, c_node)
 
 PI = ProcessingInstruction
+
+
+cdef bytes _as_pi_target(target):
+    target = _utf8(target)
+    if not _xmlTagNameIsValid(target):
+        raise _buildXmlTagInvalidError(target)
+    if target.lower() == b'xml':
+        raise ValueError, f"Invalid PI name '{target}'"
+    return target
 
 
 cdef bytes _as_pi_text(str utext):
@@ -3752,6 +3760,18 @@ def Entity(name):
     declared in the document.  A document that uses entity references
     requires a DTD to define the entities.
     """
+    name_utf = _as_entity_name(name)
+
+    c_doc = _newXMLDoc()
+    doc = _documentFactory(c_doc, None)
+    doc.initDict()
+
+    c_node = _createEntity(c_doc, _xcstr(name_utf))
+    tree.xmlAddChild(<xmlNode*>c_doc, c_node)
+    return _elementFactory(doc, c_node)
+
+
+cdef bytes _as_entity_name(name):
     name_utf = _utf8(name)
     c_name = _xcstr(name_utf)
     if c_name[0] == c'#':
@@ -3759,14 +3779,7 @@ def Entity(name):
             raise ValueError, f"Invalid character reference: '{name}'"
     elif not _xmlNameIsValid(c_name):
         raise ValueError, f"Invalid entity reference: '{name}'"
-
-    c_doc = _newXMLDoc()
-    doc = _documentFactory(c_doc, None)
-    doc.initDict()
-
-    c_node = _createEntity(c_doc, c_name)
-    tree.xmlAddChild(<xmlNode*>c_doc, c_node)
-    return _elementFactory(doc, c_node)
+    return name_utf
 
 
 def SubElement(_Element _parent not None, _tag,
