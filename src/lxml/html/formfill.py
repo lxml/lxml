@@ -97,9 +97,7 @@ def _fill_multiple(input, value):
         for option in _options_xpath(input):
             v = option.get('value')
             if v is None:
-                # This seems to be the default, at least on IE
-                # FIXME: but I'm not sure
-                v = option.text_content()
+                v = option.text_content().strip()
             _select(option, v in value)
 
 def _check(el, check):
