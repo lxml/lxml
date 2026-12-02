@@ -429,7 +429,7 @@ cdef int moveNodeToDocument(_Document doc, xmlDoc* c_source_doc,
 
     # The proxies that we look up must stay alive until we have released the proxy
     # lock: if another thread drops its references meanwhile, releasing ours runs
-    # _Element.__del__, which takes the same (non-reentrant) lock.
+    # _Element.__del__, which takes the same (non-reentrant) lock and deadlocks.
     doc.lock_proxies()
     try:
         proxies = moveNodeToDocument_locked(doc, c_source_doc, c_element)
