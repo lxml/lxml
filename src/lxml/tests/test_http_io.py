@@ -202,6 +202,16 @@ class HttpIOTestCase(HelperTestCase):
             with webserver(handler) as host_url:
                 self.etree.ElementTree(self._grammar_including(host_url + 'inc.rng')).write(filename)
                 self.assertRaises(self.etree.RelaxNGParseError, self.etree.RelaxNG, file=filename)
+
+    def test_elementinclude_text_no_network(self):
+        from lxml import ElementInclude
+        handler = HTTPRequestCollector(b'secret')
+        with webserver(handler) as host_url:
+            root = self.etree.fromstring(
+                '<doc xmlns:xi="http://www.w3.org/2001/XInclude">'
+                f'<xi:include href="{host_url}TEST" parse="text"/></doc>')
+            self.assertRaises(ElementInclude.FatalIncludeError,
+                              ElementInclude.include, root)
         self.assertEqual([], handler.requests)
 
 
