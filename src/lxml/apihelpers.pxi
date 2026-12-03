@@ -809,24 +809,63 @@ cdef int _setTailText(xmlNode* c_node, value) except -1:
     return 0
 
 
-cdef int _mergeTextNodes(xmlNode* c_node) except -1:
-    """Merge a text/CDATA run into one plain text node, starting at its left end."""
+cdef inline bint _isEmptyText(xmlNode* c_node) noexcept nogil:
+    # Empty CDATA can have NULL content.
+    return c_node.content is NULL or c_node.content[0] == c'\0'
+
+
+cdef inline bint _isSingleText(xmlNode* c_node) noexcept nogil:
+    """Is c_node a plain text node that is not followed by more text nodes?"""
+    return (c_node is not NULL and c_node.type == tree.XML_TEXT_NODE and
+            _textNodeOrSkip(c_node.next) is NULL)
+
+
+cdef bint _hasTextContent(xmlNode* c_node) noexcept nogil:
+    """Does any node of the text/CDATA run starting at c_node have content?"""
+    while c_node is not NULL:
+        if not _isEmptyText(c_node):
+            return True
+        c_node = _textNodeOrSkip(c_node.next)
+    return False
+
+
+cdef int _appendTextRun(xmlNode* c_destination, xmlNode* c_source) noexcept:
+    """Append the non-empty text contents from one text/CDATA run.
+
+    Return -1 on allocation failure, 0 otherwise.
+    """
+    while c_source is not NULL:
+        if not _isEmptyText(c_source):
+            if tree.xmlTextConcat(c_destination, c_source.content,
+                                  tree.xmlStrlen(c_source.content)) < 0:
+                return -1
+        c_source = _textNodeOrSkip(c_source.next)
+    return 0
+
+
+cdef int _mergeTextNodes(xmlNode* c_node) noexcept:
+    """Merge a text/CDATA run into one plain text node, starting at its left end.
+
+    Return -1 on allocation failure, leaving the tree unchanged, 0 otherwise.
+    """
     cdef xmlNode* c_merged
-    cdef xmlNode* c_next
-    c_next = _textNodeOrSkip(c_node.next)
-    if c_node.type == tree.XML_TEXT_NODE and c_next is NULL:
-        if c_node.content is NULL or c_node.content[0] == c'\0':
-            _removeText(c_node)
-        return 0
+    cdef xmlNode* c_next = _textNodeOrSkip(c_node.next)
+    if c_next is NULL:
+        # The run consists of this node alone.  Only an empty plain text node
+        # needs any work (it is removed), a CDATA node is converted below.
+        if c_node.type == tree.XML_TEXT_NODE:
+            if _isEmptyText(c_node):
+                tree.xmlUnlinkNode(c_node)
+                tree.xmlFreeNode(c_node)
+            return 0
     c_merged = tree.xmlNewDocText(c_node.doc, NULL)
     if c_merged is NULL:
-        raise MemoryError()
-    try:
-        _appendTextRun(c_merged, c_node)
-    except:
+        return -1
+    if _appendTextRun(c_merged, c_node) < 0:
         tree.xmlFreeNode(c_merged)
-        raise
-    if c_merged.content is NULL or c_merged.content[0] == c'\0':
+        return -1
+    if c_merged.content is NULL:
+        # All nodes of the run were empty.
         tree.xmlFreeNode(c_merged)
         _removeText(c_node)
     else:
@@ -837,87 +876,62 @@ cdef int _mergeTextNodes(xmlNode* c_node) except -1:
     return 0
 
 
-cdef int _appendTextRun(xmlNode* c_destination, xmlNode* c_source) except -1:
-    """Append the non-empty text contents from one text/CDATA run."""
-    while c_source is not NULL:
-        if c_source.content is not NULL and c_source.content[0] != c'\0':
-            if tree.xmlTextConcat(c_destination, c_source.content,
-                                  tree.xmlStrlen(c_source.content)) < 0:
-                raise MemoryError()
-        c_source = _textNodeOrSkip(c_source.next)
-    return 0
+cdef xmlNode* _replaceTextRun(xmlNode* c_destination, xmlNode* c_source) noexcept:
+    """Create a plain text node that contains the text of the destination run
+    followed by the text of the source run, and remove the destination run.
 
-
-cdef int _replaceTextRun(xmlNode* c_target, xmlNode* c_destination,
-                         xmlNode* c_merged, bint tail) except -1:
-    """Replace the destination text run and link its merged replacement.
-
-    On success, the tree owns c_merged. On failure, ownership remains with
-    the caller, which must free it.
+    Return the new node, which is not linked into the tree, or NULL on
+    allocation failure, in which case the destination run is unchanged.
     """
-    cdef xmlNode* c_result
+    cdef xmlNode* c_merged = tree.xmlNewDocText(c_source.doc, NULL)
+    if c_merged is NULL:
+        return NULL
+    if (_appendTextRun(c_merged, c_destination) < 0 or
+            _appendTextRun(c_merged, c_source) < 0):
+        tree.xmlFreeNode(c_merged)
+        return NULL
     _removeText(c_destination)
-    if tail:
-        c_result = tree.xmlAddNextSibling(c_target, c_merged)
-    elif c_target.children is NULL:
-        c_result = tree.xmlAddChild(c_target, c_merged)
+    return c_merged
+
+
+cdef int _appendText(xmlNode* c_parent, xmlNode* c_source) noexcept:
+    """Append the contents of a borrowed text/CDATA run to the text of c_parent.
+
+    The text of c_parent becomes one plain text node.  The source run is left
+    unchanged.  Return -1 on allocation failure, 0 otherwise.
+    """
+    cdef xmlNode* c_text = _textNodeOrSkip(c_parent.children)
+    cdef xmlNode* c_merged
+    if not _hasTextContent(c_source):
+        return 0
+    if _isSingleText(c_text):
+        return _appendTextRun(c_text, c_source)
+    c_merged = _replaceTextRun(c_text, c_source)
+    if c_merged is NULL:
+        return -1
+    if c_parent.children is NULL:
+        tree.xmlAddChild(c_parent, c_merged)
     else:
-        c_result = tree.xmlAddPrevSibling(c_target.children, c_merged)
-    if c_result is NULL:
-        raise MemoryError()
+        tree.xmlAddPrevSibling(c_parent.children, c_merged)
     return 0
 
 
-cdef int _appendText(xmlNode* c_target, xmlNode* c_source, bint tail) except -1:
-    """Append the contents of a borrowed text/CDATA run without changing it.
+cdef int _appendTail(xmlNode* c_node, xmlNode* c_source) noexcept:
+    """Append the contents of a borrowed text/CDATA run to the tail of c_node.
 
-    The destination becomes one plain text node. All concatenation stays
-    in libxml2.
+    The tail of c_node becomes one plain text node.  The source run is left
+    unchanged.  Return -1 on allocation failure, 0 otherwise.
     """
-    cdef xmlNode* c_destination = _textNodeOrSkip(
-        c_target.next if tail else c_target.children)
-    cdef xmlNode* c_text
+    cdef xmlNode* c_tail = _textNodeOrSkip(c_node.next)
     cdef xmlNode* c_merged
-    cdef bint replace
-
-    c_source = _textNodeOrSkip(c_source)
-    # Empty CDATA can have NULL content.  Like an empty Python string,
-    # an empty source run must not change the destination.
-    c_text = c_source
-    while c_text is not NULL and (
-            c_text.content is NULL or c_text.content[0] == c'\0'):
-        c_text = _textNodeOrSkip(c_text.next)
-    if c_text is NULL:
+    if not _hasTextContent(c_source):
         return 0
-    replace = (c_destination is NULL or
-               c_destination.type != tree.XML_TEXT_NODE or
-               _textNodeOrSkip(c_destination.next) is not NULL)
-    if replace:
-        c_merged = tree.xmlNewDocText(c_target.doc, NULL)
-        if c_merged is NULL:
-            raise MemoryError()
-    else:
-        c_merged = c_destination
-
-    # A replacement is a fresh empty node, so copy the destination run before
-    # appending the source; otherwise c_merged is already the destination.
-    try:
-        if replace:
-            _appendTextRun(c_merged, c_destination)
-        _appendTextRun(c_merged, c_source)
-    except:
-        if replace:
-            # Only the temporary replacement is ours to free; the existing
-            # destination remains owned by the tree.
-            tree.xmlFreeNode(c_merged)
-        raise
-
-    if replace:
-        try:
-            _replaceTextRun(c_target, c_destination, c_merged, tail)
-        except:
-            tree.xmlFreeNode(c_merged)
-            raise
+    if _isSingleText(c_tail):
+        return _appendTextRun(c_tail, c_source)
+    c_merged = _replaceTextRun(c_tail, c_source)
+    if c_merged is NULL:
+        return -1
+    tree.xmlAddNextSibling(c_node, c_merged)
     return 0
 
 
@@ -1278,15 +1292,20 @@ cdef int _dropNode(xmlNode* c_node) except -1:
     """
     cdef xmlNode* c_parent
     cdef xmlNode* c_previous
+    cdef xmlNode* c_tail
     cdef xmlNode* c_next
+    cdef int result
 
     c_parent = c_node.parent
     c_previous = _previousElement(c_node)
-    if _textNodeOrSkip(c_node.next) is not NULL:
+    c_tail = _textNodeOrSkip(c_node.next)
+    if c_tail is not NULL:
         if c_previous is NULL:
-            _appendText(c_parent, c_node.next, tail=0)
+            result = _appendText(c_parent, c_tail)
         else:
-            _appendText(c_previous, c_node.next, tail=1)
+            result = _appendTail(c_previous, c_tail)
+        if result < 0:
+            raise MemoryError()
 
     c_next = c_node.next
     tree.xmlUnlinkNode(c_node)
@@ -1305,6 +1324,7 @@ cdef int _dropTag(_Document doc, xmlNode* c_node) except -1:
     cdef xmlNode* c_parent = c_node.parent
     cdef xmlNode* c_child
     cdef xmlNode* c_text_target
+    cdef xmlNode* c_text
     cdef bint has_text
     cdef bint reconcile_namespaces
 
@@ -1340,9 +1360,11 @@ cdef int _dropTag(_Document doc, xmlNode* c_node) except -1:
 
         if has_text:
             if c_text_target is NULL:
-                _mergeTextNodes(_textNodeOrSkip(c_parent.children))
+                c_text = _textNodeOrSkip(c_parent.children)
             else:
-                _mergeTextNodes(_textNodeOrSkip(c_text_target.next))
+                c_text = _textNodeOrSkip(c_text_target.next)
+            if _mergeTextNodes(c_text) < 0:
+                raise MemoryError()
 
     _dropNode(c_node)
     _reconcileNamespaces(doc, c_node)
