@@ -793,6 +793,7 @@ cdef int _setNodeText(xmlNode* c_node, value) except -1:
         tree.xmlAddPrevSibling(c_node.children, c_text_node)
     return 0
 
+
 cdef int _setTailText(xmlNode* c_node, value) except -1:
     # remove all text nodes at the start first
     _removeText(c_node.next)
@@ -802,6 +803,133 @@ cdef int _setTailText(xmlNode* c_node, value) except -1:
     c_text_node = _createTextNode(c_node.doc, value)
     tree.xmlAddNextSibling(c_node, c_text_node)
     return 0
+
+
+cdef inline bint _isEmptyText(xmlNode* c_node) noexcept nogil:
+    # Empty CDATA can have NULL content.
+    return c_node.content is NULL or c_node.content[0] == c'\0'
+
+
+cdef inline bint _isSingleText(xmlNode* c_node) noexcept nogil:
+    """Is c_node a plain text node that is not followed by more text nodes?"""
+    return (c_node is not NULL and c_node.type == tree.XML_TEXT_NODE and
+            _textNodeOrSkip(c_node.next) is NULL)
+
+
+cdef bint _hasTextContent(xmlNode* c_node) noexcept nogil:
+    """Does any node of the text/CDATA run starting at c_node have content?"""
+    while c_node is not NULL:
+        if not _isEmptyText(c_node):
+            return True
+        c_node = _textNodeOrSkip(c_node.next)
+    return False
+
+
+cdef int _appendTextRun(xmlNode* c_destination, xmlNode* c_source) noexcept:
+    """Append the non-empty text contents from one text/CDATA run.
+
+    Return -1 on allocation failure, 0 otherwise.
+    """
+    while c_source is not NULL:
+        if not _isEmptyText(c_source):
+            if tree.xmlTextConcat(c_destination, c_source.content,
+                                  tree.xmlStrlen(c_source.content)) < 0:
+                return -1
+        c_source = _textNodeOrSkip(c_source.next)
+    return 0
+
+
+cdef int _mergeTextNodes(xmlNode* c_node) noexcept:
+    """Merge a text/CDATA run into one plain text node, starting at its left end.
+
+    Return -1 on allocation failure, leaving the tree unchanged, 0 otherwise.
+    """
+    cdef xmlNode* c_merged
+    cdef xmlNode* c_next = _textNodeOrSkip(c_node.next)
+    if c_next is NULL:
+        # The run consists of this node alone.  Only an empty plain text node
+        # needs any work (it is removed), a CDATA node is converted below.
+        if c_node.type == tree.XML_TEXT_NODE:
+            if _isEmptyText(c_node):
+                tree.xmlUnlinkNode(c_node)
+                tree.xmlFreeNode(c_node)
+            return 0
+    c_merged = tree.xmlNewDocText(c_node.doc, NULL)
+    if c_merged is NULL:
+        return -1
+    if _appendTextRun(c_merged, c_node) < 0:
+        tree.xmlFreeNode(c_merged)
+        return -1
+    if c_merged.content is NULL:
+        # All nodes of the run were empty.
+        tree.xmlFreeNode(c_merged)
+        _removeText(c_node)
+    else:
+        # Replacing does not coalesce or free text nodes, unlike insertion.
+        tree.xmlReplaceNode(c_node, c_merged)
+        tree.xmlFreeNode(c_node)
+        _removeText(c_next)
+    return 0
+
+
+cdef xmlNode* _replaceTextRun(xmlNode* c_destination, xmlNode* c_source) noexcept:
+    """Create a plain text node that contains the text of the destination run
+    followed by the text of the source run, and remove the destination run.
+
+    Return the new node, which is not linked into the tree, or NULL on
+    allocation failure, in which case the destination run is unchanged.
+    """
+    cdef xmlNode* c_merged = tree.xmlNewDocText(c_source.doc, NULL)
+    if c_merged is NULL:
+        return NULL
+    if (_appendTextRun(c_merged, c_destination) < 0 or
+            _appendTextRun(c_merged, c_source) < 0):
+        tree.xmlFreeNode(c_merged)
+        return NULL
+    _removeText(c_destination)
+    return c_merged
+
+
+cdef int _appendText(xmlNode* c_parent, xmlNode* c_source) noexcept:
+    """Append the contents of a borrowed text/CDATA run to the text of c_parent.
+
+    The text of c_parent becomes one plain text node.  The source run is left
+    unchanged.  Return -1 on allocation failure, 0 otherwise.
+    """
+    cdef xmlNode* c_text = _textNodeOrSkip(c_parent.children)
+    cdef xmlNode* c_merged
+    if not _hasTextContent(c_source):
+        return 0
+    if _isSingleText(c_text):
+        return _appendTextRun(c_text, c_source)
+    c_merged = _replaceTextRun(c_text, c_source)
+    if c_merged is NULL:
+        return -1
+    if c_parent.children is NULL:
+        tree.xmlAddChild(c_parent, c_merged)
+    else:
+        tree.xmlAddPrevSibling(c_parent.children, c_merged)
+    return 0
+
+
+cdef int _appendTail(xmlNode* c_node, xmlNode* c_source) noexcept:
+    """Append the contents of a borrowed text/CDATA run to the tail of c_node.
+
+    The tail of c_node becomes one plain text node.  The source run is left
+    unchanged.  Return -1 on allocation failure, 0 otherwise.
+    """
+    cdef xmlNode* c_tail = _textNodeOrSkip(c_node.next)
+    cdef xmlNode* c_merged
+    if not _hasTextContent(c_source):
+        return 0
+    if _isSingleText(c_tail):
+        return _appendTextRun(c_tail, c_source)
+    c_merged = _replaceTextRun(c_tail, c_source)
+    if c_merged is NULL:
+        return -1
+    tree.xmlAddNextSibling(c_node, c_merged)
+    return 0
+
 
 cdef bytes _resolveQNameText(_Element element, value):
     cdef xmlNs* c_ns
@@ -1127,6 +1255,7 @@ cdef int _removeNode(_Document doc, xmlNode* c_node) except -1:
         moveNodeToDocument(doc, c_node.doc, c_node)
     return 0
 
+
 cdef int _removeSiblings(xmlNode* c_element, tree.xmlElementType node_type, bint with_tail) except -1:
     cdef xmlNode* c_node
     cdef xmlNode* c_next
@@ -1150,15 +1279,104 @@ cdef int _removeSiblings(xmlNode* c_element, tree.xmlElementType node_type, bint
         c_node = c_next
     return 0
 
-cdef void _moveTail(xmlNode* c_tail, xmlNode* c_target) noexcept:
+
+cdef int _dropNode(xmlNode* c_node) except -1:
+    """Detach c_node after joining its tail into the surrounding text.
+
+    The caller holds the document write lock and has checked that c_node has
+    an element parent. Its tail remains attached to the detached node.
+    """
+    cdef xmlNode* c_parent
+    cdef xmlNode* c_previous
+    cdef xmlNode* c_tail
     cdef xmlNode* c_next
-    # tail support: look for any text nodes trailing this node and
-    # move them too
+    cdef int result
+
+    c_parent = c_node.parent
+    c_previous = _previousElement(c_node)
+    c_tail = _textNodeOrSkip(c_node.next)
+    if c_tail is not NULL:
+        if c_previous is NULL:
+            result = _appendText(c_parent, c_tail)
+        else:
+            result = _appendTail(c_previous, c_tail)
+        if result < 0:
+            raise MemoryError()
+
+    c_next = c_node.next
+    tree.xmlUnlinkNode(c_node)
+    _moveTail(c_next, c_node)
+    # Namespace cleanup is the caller's responsibility.  The node is now
+    # detached, so its former parent declarations are no longer in scope.
+    return 0
+
+
+cdef int _dropTag(_Document doc, xmlNode* c_node) except -1:
+    """Unwrap an element, then detach it and repair its namespaces.
+
+    The caller holds the document write lock and has checked that c_node
+    is an element with an element parent.
+    """
+    cdef xmlNode* c_parent = c_node.parent
+    cdef xmlNode* c_child
+    cdef xmlNode* c_text_target
+    cdef xmlNode* c_text
+    cdef bint has_text
+    cdef bint reconcile_namespaces
+
+    if c_node.children is not NULL:
+        has_text = _textNodeOrSkip(c_node.children) is not NULL
+        c_text_target = _previousElement(c_node)
+        # Link the surrounding nodes to the full child chain first.
+        if c_node.prev is NULL:
+            c_parent.children = c_node.children
+        else:
+            c_node.prev.next = c_node.children
+        c_node.children.prev = c_node.prev
+        c_node.last.next = c_node
+        # The wrapper now follows its former children and has none of its own.
+        c_node.prev = c_node.last
+        c_child = c_node.children
+        c_node.children = c_node.last = NULL
+
+        # Without local declarations, the moved nodes inherit the same
+        # ancestor namespaces as before.
+        reconcile_namespaces = c_node.nsDef is not NULL
+        try:
+            while c_child is not c_node:
+                c_child.parent = c_parent
+                if reconcile_namespaces and _isElement(c_child):
+                    _reconcileNamespaces(doc, c_child)
+                c_child = c_child.next
+        finally:
+            # Finish reparenting if namespace reconciliation failed.
+            while c_child is not c_node:
+                c_child.parent = c_parent
+                c_child = c_child.next
+
+        if has_text:
+            if c_text_target is NULL:
+                c_text = _textNodeOrSkip(c_parent.children)
+            else:
+                c_text = _textNodeOrSkip(c_text_target.next)
+            if _mergeTextNodes(c_text) < 0:
+                raise MemoryError()
+
+    _dropNode(c_node)
+    _reconcileNamespaces(doc, c_node)
+    return 0
+
+
+cdef void _moveTail(xmlNode* c_tail, xmlNode* c_target) noexcept:
+    """Move a text/CDATA tail after c_target, preserving its node types."""
+    cdef xmlNode* c_next
     c_tail = _textNodeOrSkip(c_tail)
     while c_tail is not NULL:
+        # Insertion can coalesce ordinary text nodes and free c_tail.
         c_next = _textNodeOrSkip(c_tail.next)
         c_target = tree.xmlAddNextSibling(c_target, c_tail)
         c_tail = c_next
+
 
 cdef int _copyTail(xmlNode* c_tail, xmlNode* c_target) except -1:
     cdef xmlNode* c_new_tail
@@ -1175,6 +1393,7 @@ cdef int _copyTail(xmlNode* c_tail, xmlNode* c_target) except -1:
         c_target = tree.xmlAddNextSibling(c_target, c_new_tail)
         c_tail = _textNodeOrSkip(c_tail.next)
     return 0
+
 
 cdef int _copyNonElementSiblings(xmlNode* c_node, xmlNode* c_target) except -1:
     cdef xmlNode* c_copy
