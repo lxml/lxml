@@ -81,6 +81,12 @@ Bugs fixed
   left-over events of the failed document, which could refer to elements that were already freed.
   Patch by Pierre-Yves Le Borgne.
 
+* LP#2175575: In free-threaded Python, the ID dictionaries of ``parseid()`` and ``XMLDTDID()``
+  read the ID table of the document without its lock, which could crash while other threads
+  changed IDs.  Their first concurrent ``keys()``, ``items()`` or ``len()`` calls, and the first
+  concurrent calls of ``XMLID()``, could also crash.
+  Patch by Pierre-Yves Le Borgne.
+
 Other changes
 -------------
 
