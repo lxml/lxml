@@ -542,6 +542,28 @@ cdef public class _Document [ type LxmlDocumentType, object LxmlDocument ]:
     cdef void initDict(self) noexcept:
         self._parser.initDocDict(self._c_doc)
 
+    cdef python.PyObject* lock_dict(self) noexcept:
+        """Lock the names dict of the document around libxml2 calls that look up or
+        add names, if it is the dict of a parser, which parsing and other documents use
+        without the lock of this document.  Pass the result to _unlockDict().
+        """
+        cdef python.PyObject* names_dict
+        if GIL_GUARDS_DICT and not _owned_dict_count:
+            return NULL
+        names_dict = self._parser._findDict(self._c_doc.dict)
+        if names_dict is not NULL and (<_ParserDictionary> names_dict).lock():
+            return names_dict
+        return NULL
+
+    cdef python.PyObject* lock_dict_owned(self) noexcept:
+        """Like lock_dict(), around libxml2 code that releases the GIL or calls back
+        into Python.  Pass the result to _unlockDictOwned().
+        """
+        cdef python.PyObject* names_dict = self._parser._findDict(self._c_doc.dict)
+        if names_dict is not NULL and (<_ParserDictionary> names_dict).lock_owned():
+            return names_dict
+        return NULL
+
     cdef void lock_proxies(self) noexcept:
         self._proxy_lock.acquire()
 
@@ -1087,9 +1109,13 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
                 c_source_doc = element._c_node.doc
                 c_next = element._c_node.next
                 _removeText(c_node.next)
-                tree.xmlReplaceNode(c_node, element._c_node)
-                _moveTail(c_next, element._c_node)
-                moveNodeToDocument(self._doc, c_source_doc, element._c_node)
+                names_dict = _lockDictForMove(self._doc, c_source_doc)
+                try:
+                    tree.xmlReplaceNode(c_node, element._c_node)
+                    _moveTail(c_next, element._c_node)
+                    moveNodeToDocument(self._doc, c_source_doc, element._c_node)
+                finally:
+                    _unlockDict(names_dict)
                 if not attemptDeallocation(c_node):
                     moveNodeToDocument(self._doc, c_node.doc, c_node)
             finally:
@@ -1151,7 +1177,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         doc = self._doc
         doc.lock_read()
         try:
-            c_doc = _copyDocRoot(self._doc._c_doc, self._c_node) # recursive
+            c_doc = _copyDocRoot(self._doc._c_doc, self._c_node, doc) # recursive
         finally:
             doc.unlock_read()
         new_doc = _documentFactory(c_doc, self._doc._parser)
@@ -1349,9 +1375,13 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
                 raise ValueError("cannot append parent to itself")
             c_source_doc = element._c_node.doc
             c_next = element._c_node.next
-            tree.xmlAddPrevSibling(c_node, element._c_node)
-            _moveTail(c_next, element._c_node)
-            moveNodeToDocument(self._doc, c_source_doc, element._c_node)
+            names_dict = _lockDictForMove(self._doc, c_source_doc)
+            try:
+                tree.xmlAddPrevSibling(c_node, element._c_node)
+                _moveTail(c_next, element._c_node)
+                moveNodeToDocument(self._doc, c_source_doc, element._c_node)
+            finally:
+                _unlockDict(names_dict)
         finally:
             doc.unlock_write_with(other_doc)
 
@@ -1411,10 +1441,14 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
             c_old_next = c_old_node.next
             c_new_next = c_new_node.next
             c_source_doc = c_new_node.doc
-            tree.xmlReplaceNode(c_old_node, c_new_node)
-            _moveTail(c_new_next, c_new_node)
-            _moveTail(c_old_next, c_old_node)
-            moveNodeToDocument(self._doc, c_source_doc, c_new_node)
+            names_dict = _lockDictForMove(self._doc, c_source_doc)
+            try:
+                tree.xmlReplaceNode(c_old_node, c_new_node)
+                _moveTail(c_new_next, c_new_node)
+                _moveTail(c_old_next, c_old_node)
+                moveNodeToDocument(self._doc, c_source_doc, c_new_node)
+            finally:
+                _unlockDict(names_dict)
             # fix namespace declarations
             moveNodeToDocument(self._doc, c_old_node.doc, c_old_node)
         finally:
@@ -1454,7 +1488,9 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
             doc = self._doc
             doc.lock_write()
             try:
+                names_dict = doc.lock_dict()
                 tree.xmlNodeSetName(self._c_node, _xcstr(name))
+                _unlockDict(names_dict)
                 if ns is None:
                     self._c_node.ns = NULL
                 else:
@@ -1620,7 +1656,9 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
                 c_base = _xcstr(url)
             doc = self._doc
             doc.lock_write()
+            names_dict = doc.lock_dict()
             result = tree.xmlNodeSetBase(self._c_node, c_base)
+            _unlockDict(names_dict)
             doc.unlock_write()
             if tree.LIBXML_VERSION >= 21300 and result == -1:
                 raise MemoryError
@@ -2345,7 +2383,9 @@ cdef class _ProcessingInstruction(__ContentOnlyElement):
             c_text = _xcstr(value)
             doc = self._doc
             doc.lock_write()
+            names_dict = doc.lock_dict()
             tree.xmlNodeSetName(self._c_node, c_text)
+            _unlockDict(names_dict)
             doc.unlock_write()
 
     property text:
@@ -2410,7 +2450,9 @@ cdef class _Entity(__ContentOnlyElement):
             value_utf = _as_entity_name(value)
             doc = self._doc
             doc.lock_write()
+            names_dict = doc.lock_dict()
             tree.xmlNodeSetName(self._c_node, _xcstr(value_utf))
+            _unlockDict(names_dict)
             doc.unlock_write()
 
     @property
@@ -2563,7 +2605,11 @@ cdef public class _ElementTree [ type LxmlElementTreeType,
             root = self._context_node.__copy__()
             assert root is not None
             _assertValidNode(root)
-            _copyNonElementSiblings(self._context_node._c_node, root._c_node)
+            names_dict = root._doc.lock_dict()
+            try:
+                _copyNonElementSiblings(self._context_node._c_node, root._c_node)
+            finally:
+                _unlockDict(names_dict)
             return _elementTreeFactory(None, root)
         elif self._doc is not None:
             _assertValidDoc(self._doc)
@@ -2757,7 +2803,7 @@ cdef public class _ElementTree [ type LxmlElementTreeType,
 
         doc.lock_fakedoc()
         try:
-            c_doc = _fakeRootDoc(doc._c_doc, root._c_node)
+            c_doc = _fakeRootDoc(doc, root._c_node)
             c_path = tree.xmlGetNodePath(element._c_node)
             _destroyFakeDoc(doc._c_doc, c_doc)
         finally:
@@ -3540,9 +3586,11 @@ cdef class ElementTextIterator:
         return result
 
 
-cdef xmlNode* _createElement(xmlDoc* c_doc, object name_utf) noexcept:
+cdef xmlNode* _createElement(_Document doc, object name_utf) noexcept:
     cdef xmlNode* c_node
-    c_node = tree.xmlNewDocNode(c_doc, NULL, _xcstr(name_utf), NULL)
+    names_dict = doc.lock_dict()
+    c_node = tree.xmlNewDocNode(doc._c_doc, NULL, _xcstr(name_utf), NULL)
+    _unlockDict(names_dict)
     return c_node
 
 cdef xmlNode* _createComment(xmlDoc* c_doc, const_xmlChar* text) noexcept:
@@ -3550,9 +3598,12 @@ cdef xmlNode* _createComment(xmlDoc* c_doc, const_xmlChar* text) noexcept:
     c_node = tree.xmlNewDocComment(c_doc, text)
     return c_node
 
-cdef xmlNode* _createPI(xmlDoc* c_doc, const_xmlChar* target, const_xmlChar* text) noexcept:
+cdef xmlNode* _createPI(_Document doc, const_xmlChar* target,
+                        const_xmlChar* text) noexcept:
     cdef xmlNode* c_node
-    c_node = tree.xmlNewDocPI(c_doc, target, text)
+    names_dict = doc.lock_dict()
+    c_node = tree.xmlNewDocPI(doc._c_doc, target, text)
+    _unlockDict(names_dict)
     return c_node
 
 cdef xmlNode* _createEntity(xmlDoc* c_doc, const_xmlChar* name) noexcept:
@@ -3632,7 +3683,7 @@ def ProcessingInstruction(target, text=None):
     doc = _documentFactory(c_doc, None)
     doc.initDict()
 
-    c_node = _createPI(c_doc, _xcstr(target), _xcstr(text))
+    c_node = _createPI(doc, _xcstr(target), _xcstr(text))
     tree.xmlAddChild(<xmlNode*>c_doc, c_node)
     return _elementFactory(doc, c_node)
 
