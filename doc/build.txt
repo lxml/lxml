@@ -71,8 +71,8 @@ repository download is fairly quick.  You can also browse the
 `latest master branch <https://github.com/lxml/lxml/archive/master.zip>`_.
 
 .. _Github: https://github.com/lxml/
-.. _Mercurial: http://mercurial.selenic.com/
-.. _`hg-git`: http://hg-git.github.com/
+.. _Mercurial: https://www.mercurial-scm.org/
+.. _`hg-git`: https://hg-git.github.io/
 .. _`lxml repository`: https://github.com/lxml/lxml
 .. _`source tar-ball`: https://github.com/lxml/lxml/tarball/master
 
