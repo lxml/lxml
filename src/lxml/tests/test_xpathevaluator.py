@@ -225,17 +225,19 @@ class ETreeXPathTestCase(HelperTestCase):
         self.assertEqual([], error_types(evaluator.error_log))
 
         with self.assertRaises(etree.XPathEvalError) as cm:
-            count_x()
+            count_x(x='text')
         first_error = cm.exception
-        self.assertIn(undefined_variable, error_types(first_error.error_log))
+        self.assertIn(invalid_type, error_types(first_error.error_log))
         self.assertEqual(error_types(first_error.error_log), error_types(evaluator.error_log))
 
         with self.assertRaises(etree.XPathEvalError) as cm:
-            count_x(x='text')
+            count_x()
         second_error = cm.exception
         self.assertNotEqual(str(first_error), str(second_error))
-        self.assertIn(invalid_type, error_types(second_error.error_log))
-        self.assertNotIn(undefined_variable, error_types(second_error.error_log))
+        self.assertNotIn(invalid_type, error_types(second_error.error_log))
+        if etree.LIBXML_VERSION >= (2, 9, 6):
+            # Older libxml2 versions do not report undefined variables.
+            self.assertIn(undefined_variable, error_types(second_error.error_log))
         self.assertEqual(error_types(second_error.error_log), error_types(evaluator.error_log))
 
         self.assertEqual(1, count_x(x=[node]))
