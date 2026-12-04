@@ -234,9 +234,9 @@ def _init_node_converters(makeelement):
             for k, v in bs_attrs.items():
                 if isinstance(v, list):
                     v = " ".join(v)
-                attribs[k] = unescape(v)
+                attribs[k] = str(v)
         else:
-            attribs = {k: unescape(v) for k, v in bs_attrs}
+            attribs = {k: str(v) for k, v in bs_attrs}
         return attribs
 
     def append_text(parent, text):
@@ -289,7 +289,7 @@ def _init_node_converters(makeelement):
                     continue
                 if handler is convert_text:
                     # Batch adjacent text nodes to avoid quadratic string copying.
-                    text_parts.append(unescape(child))
+                    text_parts.append(child)
                     continue
                 if text_parts:
                     append_text(current_parent, ''.join(text_parts))
@@ -328,25 +328,7 @@ def _init_node_converters(makeelement):
     @converter(NavigableString)
     def convert_text(bs_node, parent):
         if parent is not None:
-            append_text(parent, unescape(bs_node))
+            append_text(parent, bs_node)
         return None
 
     return convert_node
-
-
-# Originally copied from ET's ElementSoup.
-
-from html.entities import name2codepoint
-
-# work around oddities in BeautifulSoup's entity handling
-def _unescape_entity(m):
-    try:
-        return chr(name2codepoint[m.group(1)])
-    except KeyError:
-        return m.group(0)  # use as is
-
-handle_entities = re.compile(r"&(\w+);").sub
-
-
-def unescape(string, _unescape_entity=_unescape_entity, _handle_entities=handle_entities) -> str:
-    return _handle_entities(_unescape_entity, string) if string else ''
