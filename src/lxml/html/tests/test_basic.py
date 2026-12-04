@@ -106,6 +106,48 @@ class TestBasicFeatures(unittest.TestCase):
         self.assertEqual(div.text, 'a')
         self.assertEqual([el.tail for el in div], ['b', 'c', 'd', 'e'])
 
+    def test_tostring_meta_content_type_keeps_empty_text(self):
+        # Moving the tail text around must not turn an empty string into None
+        # (or the other way round), because XPath can tell the two apart.
+        div = html.Element('div')
+        div.text = ''
+        meta = html.Element('meta', {'http-equiv': 'Content-Type'})
+        meta.tail = 'x'
+        div.append(meta)
+        span = html.Element('span')
+        span.tail = ''
+        div.append(span)
+        meta = html.Element('meta', {'http-equiv': 'Content-Type'})
+        meta.tail = 'y'
+        div.append(meta)
+
+        text_nodes = div.xpath('count(text())')
+        self.assertEqual(html.tostring(div), b'<div>x<span></span>y</div>')
+        self.assertEqual(div.text, '')
+        self.assertEqual(div[1].tail, '')
+        self.assertEqual(div.xpath('count(text())'), text_nodes)
+
+    def test_tostring_meta_content_type_many(self):
+        # Many adjacent tags must not be reordered by the detaching, and the
+        # text that moves while they are out of the tree must not be copied
+        # once per tag.
+        count = 500
+        source = '<div>t%s</div>' % ''.join(
+            '<meta http-equiv="Content-Type" content="%d">%d' % (i, i)
+            for i in range(count))
+        tails = [str(i) for i in range(count)]
+        div = html.fromstring(source)
+        self.assertEqual(
+            html.tostring(div, encoding='unicode'),
+            '<div>t%s</div>' % ''.join(tails))
+        self.assertEqual(
+            html.tostring(div, include_meta_content_type=True,
+                          encoding='unicode'),
+            source)
+        self.assertEqual([el.get('content') for el in div], tails)
+        self.assertEqual([el.tail for el in div], tails)
+        self.assertEqual(div.text, 't')
+
     def test_tostring_meta_content_type_in_text(self):
         # Text that only looks like the meta tag must be written unchanged,
         # especially when it is unescaped (script, style, comments).

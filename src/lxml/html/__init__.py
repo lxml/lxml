@@ -1773,48 +1773,81 @@ def xhtml_to_html(xhtml):
 
 _META_TAGS = ('meta', '{%s}meta' % XHTML_NAMESPACE)
 
+# Entry types built by _detach_meta_content_type() and replayed by
+# _reattach_meta_content_type().
+_UNDO_TEXT = 0     # (_UNDO_TEXT, node, attribute name, original value)
+_UNDO_ELEMENT = 1  # (_UNDO_ELEMENT, parent, preceding sibling, element)
+
 
 def _detach_meta_content_type(doc):
     # Take the Content-Type meta tags out of the tree for the duration of the
     # serialisation instead of deleting them from the serialised output, where
     # a regex cannot tell a real tag from the same text inside a comment or a
-    # <script> or <style> element.  The elements are put back afterwards by
-    # _reattach_meta_content_type(), so the caller's tree ends up unchanged
-    # and no copy of it is needed.
+    # <script> or <style> element.  Nothing is copied, and the entries that are
+    # returned let _reattach_meta_content_type() put the tree back exactly as
+    # it was.  If the detaching itself fails half way through, the tree is
+    # restored before the error propagates.
     if not isinstance(doc, (etree._Element, etree._ElementTree)):
         return ()
-    detached = []
-    for meta in list(doc.iter(*_META_TAGS)):
-        if meta.get('http-equiv') != 'Content-Type':
+    metas = [meta for meta in doc.iter(*_META_TAGS)
+             if meta.get('http-equiv') == 'Content-Type'
+             and meta.getparent() is not None]  # a root element cannot be removed
+    if not metas:
+        return ()
+    # Parents and siblings are read before anything is removed, so that
+    # adjacent meta tags are inserted back in their original order.
+    found = [(meta.getparent(), meta.getprevious(), meta) for meta in metas]
+
+    # A tag disappears from the output but its tail text stays, so the tail
+    # moves to the preceding sibling (or into the parent's text).  The new
+    # values are collected per node and written once, which keeps this linear
+    # for a document with many adjacent Content-Type tags.
+    detached = set(metas)
+    moved_text = {}
+    for parent, previous, meta in found:
+        if not meta.tail:
             continue
-        parent = meta.getparent()
-        if parent is None:
-            continue  # the root element cannot be removed
-        tail = meta.tail
-        previous = meta.getprevious()
-        if tail:
-            # The tag disappears but its tail text stays in the output.
-            if previous is not None:
-                previous.tail = (previous.tail or '') + tail
-            else:
-                parent.text = (parent.text or '') + tail
-            meta.tail = None
-        detached.append((parent, parent.index(meta), meta, tail, previous))
-        parent.remove(meta)
-    return detached
+        while previous is not None and previous in detached:
+            previous = previous.getprevious()
+        if previous is None:
+            node, attribute = parent, 'text'
+        else:
+            node, attribute = previous, 'tail'
+        try:
+            moved_text[node][2].append(meta.tail)
+        except KeyError:
+            moved_text[node] = (attribute, getattr(node, attribute), [meta.tail])
+
+    undo = []
+    try:
+        for node, (attribute, original, tails) in moved_text.items():
+            # The original value is remembered rather than sliced back off
+            # afterwards, so that an empty string does not return as None.
+            undo.append((_UNDO_TEXT, node, attribute, original))
+            setattr(node, attribute, (original or '') + ''.join(tails))
+        for parent, previous, meta in found:
+            parent.remove(meta)  # takes the tail text along with the element
+            undo.append((_UNDO_ELEMENT, parent, previous, meta))
+    except BaseException:
+        _reattach_meta_content_type(undo)
+        raise
+    return undo
 
 
-def _reattach_meta_content_type(detached):
-    # Undo _detach_meta_content_type(), innermost removal first so that the
-    # remembered child indices still apply.
-    for parent, index, meta, tail, previous in reversed(detached):
-        parent.insert(index, meta)
-        if tail:
-            meta.tail = tail
-            if previous is not None:
-                previous.tail = previous.tail[:-len(tail)] or None
+def _reattach_meta_content_type(undo):
+    # Undo _detach_meta_content_type() in the order the changes were made.
+    # Each element goes back directly after the sibling it followed before,
+    # which is already in place by then if it was detached as well.
+    for entry in undo:
+        if entry[0] == _UNDO_TEXT:
+            _, node, attribute, original = entry
+            setattr(node, attribute, original)
+        else:
+            _, parent, previous, meta = entry
+            if previous is None:
+                parent.insert(0, meta)
             else:
-                parent.text = parent.text[:-len(tail)] or None
+                previous.addnext(meta)
 
 
 def tostring(doc, pretty_print=False, include_meta_content_type=False,
