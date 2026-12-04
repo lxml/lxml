@@ -10,8 +10,12 @@ Features added
 
 * LP#2172456: Several parts of the API now accept ``bytearray`` values in addition to ``bytes``.
 
-* GH#541: ``xmlfile.element()`` now validates its tag names.
-  Patch by Nayana-Naik73.
+* GH#541, GH#556: The API now validates the target name of processing instructions, the name of entities
+  and the tag name passed into ``xmlfile.element()``.
+  Patches by Nayana-Naik73.
+
+* GH#553: Deallocating temporarily used element proxy objects is faster in many tree traversal scenarios.
+  Patches by Pierre-Louis Peeters.
 
 * GH#542, GH#552: soupparser is faster for large input trees.
   It is also compiled now which improves the overall conversion performance.
@@ -38,8 +42,8 @@ Bugs fixed
   with ``IndexError``.  It is now kept as following sibling.
   Patch by cherith.
 
-* GH#543: Repeated ElementPath searches could leak an index counter into the next run since lxml 7.0.
-  Patch by Nayana-Naik73.
+* GH#565: The ElementPath rewrite in 7.0a1 mishandled indices in paths.
+  Patch by Patrick Hintermayer.
 
 * LP#2175571: Moving elements to another document could deadlock since lxml 7.0
   when another thread released its last references to elements in the moved subtree.
@@ -85,10 +89,16 @@ Bugs fixed
   left-over events of the failed document, which could refer to elements that were already freed.
   Patch by Pierre-Yves Le Borgne.
 
+* GH#554, GH#610, GH#612, GH#625: Some test portability issues were resolved.
+  Patches by Pierre-Louis Peeters and Pierre-Yves Le Borgne.
+
 Other changes
 -------------
 
-* Binary wheels use libxml2 2.15.4, libxslt 1.1.45, libiconv 1.19 and zlib 1.4, also on Windows.
+* GH#539: The Build on Windows now uses vcpkg.
+  Patch by Kagami Sascha Rosylight.
+
+* Binary wheels use the latest libxml2 2.15.4, libxslt 1.1.45, libiconv 1.19 and zlib 1.4, also on Windows.
   The old ``manylinux2014`` wheels use libiconv 1.18 due to build incompatibilities.
   Some libxml2 features that are pending upstream removal are explicitly enabled:
   decompression with zlib, RelaxNG and the builtin (non-ISO) schematron.
