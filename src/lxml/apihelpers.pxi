@@ -1351,7 +1351,7 @@ cdef int _dropTag(_Document doc, xmlNode* c_node) except -1:
         if c_node.nsDef is not NULL:
             c_child = c_first_child
             while c_child is not c_node:
-                if _isElement(c_child):
+                if _isElementOrXInclude(c_child):
                     _reconcileNamespaces(doc, c_child)
                 c_child = c_child.next
 
