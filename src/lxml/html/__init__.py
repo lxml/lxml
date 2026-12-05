@@ -1033,6 +1033,8 @@ class FormElement(HtmlElement):
             name = el.name
             if not name or 'disabled' in el.attrib:
                 continue
+            if _in_disabled_fieldset(el):
+                continue
             tag = _nons(el.tag)
             if tag == 'textarea':
                 results.append((name, el.value))
@@ -1048,7 +1050,7 @@ class FormElement(HtmlElement):
                     "Unexpected tag: %r" % el)
                 if el.checkable and not el.checked:
                     continue
-                if el.type in ('submit', 'image', 'reset', 'file'):
+                if el.type in ('submit', 'image', 'reset', 'file', 'button'):
                     continue
                 value = el.value
                 if value is not None:
@@ -1178,6 +1180,25 @@ class FieldsDict(MutableMapping):
         return '<%s for form %s>' % (
             self.__class__.__name__,
             self.inputs.form._name())
+
+
+def _in_disabled_fieldset(el):
+    """
+    Whether ``el`` is disabled by an ancestor ``<fieldset disabled>``,
+    i.e. it is not inside that fieldset's first ``<legend>`` child.
+    """
+    child = el
+    for ancestor in el.iterancestors():
+        if _nons(ancestor.tag) == 'fieldset' and 'disabled' in ancestor.attrib:
+            for legend in ancestor:
+                if isinstance(legend.tag, str) and _nons(legend.tag) == 'legend':
+                    break
+            else:
+                return True
+            if legend is not child:
+                return True
+        child = ancestor
+    return False
 
 
 class InputGetter:
