@@ -50,6 +50,32 @@ on their inclusion in a set of values::
       <input type="submit" value="Spam!">
     </form>
 
+The form selector accepts a name when no matching ID exists. An ID
+still takes precedence over a matching name:
+
+    >>> from lxml.html import fromstring
+    >>> from lxml.html.formfill import fill_form, insert_errors
+    >>> doc = fromstring('<div><form name="shipping"><input name="city"></form>'
+    ...                  '<form id="billing" name="shipping"><input name="city"></form></div>')
+    >>> fill_form(doc, dict(city='Paris'), form_id='shipping')
+    >>> doc.forms[0][0].get('value')
+    'Paris'
+    >>> insert_errors(doc, dict(city='Required'), form_id='shipping')
+    >>> doc.forms[0].fields['city']
+    'Paris'
+    >>> doc.forms[0].find_class('error-message')[0].text_content()
+    'Required'
+    >>> doc.forms[1].find_class('error-message')
+    []
+    >>> doc.forms[0].set('name', 'billing')
+    >>> fill_form(doc, dict(city='Rome'), form_id='billing')
+    >>> [form.fields['city'] for form in doc.forms]
+    ['Paris', 'Rome']
+    >>> fill_form(doc, {}, form_id='missing')
+    Traceback (most recent call last):
+    ...
+    lxml.html.formfill.FormNotFound: No form with the name or id of 'missing' (forms: billing, billing or shipping)
+
 FIXME: I need to test more of this.  But I'm lazy and want to use the
 coverage report for some of this.
 
