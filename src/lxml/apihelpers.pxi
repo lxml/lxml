@@ -1322,11 +1322,11 @@ cdef int _dropTag(_Document doc, xmlNode* c_node) except -1:
     is an element with an element parent.
     """
     cdef xmlNode* c_parent = c_node.parent
+    cdef xmlNode* c_first_child
     cdef xmlNode* c_child
     cdef xmlNode* c_text_target
     cdef xmlNode* c_text
     cdef bint has_text
-    cdef bint reconcile_namespaces
 
     if c_node.children is not NULL:
         has_text = _textNodeOrSkip(c_node.children) is not NULL
@@ -1340,22 +1340,23 @@ cdef int _dropTag(_Document doc, xmlNode* c_node) except -1:
         c_node.last.next = c_node
         # The wrapper now follows its former children and has none of its own.
         c_node.prev = c_node.last
-        c_child = c_node.children
+        c_first_child = c_node.children
         c_node.children = c_node.last = NULL
+
+        # Complete the structural change first, so that the tree is
+        # consistent before any namespace cleanup that can fail.
+        c_child = c_first_child
+        while c_child is not c_node:
+            c_child.parent = c_parent
+            c_child = c_child.next
 
         # Without local declarations, the moved nodes inherit the same
         # ancestor namespaces as before.
-        reconcile_namespaces = c_node.nsDef is not NULL
-        try:
+        if c_node.nsDef is not NULL:
+            c_child = c_first_child
             while c_child is not c_node:
-                c_child.parent = c_parent
-                if reconcile_namespaces and _isElement(c_child):
+                if _isElement(c_child):
                     _reconcileNamespaces(doc, c_child)
-                c_child = c_child.next
-        finally:
-            # Finish reparenting if namespace reconciliation failed.
-            while c_child is not c_node:
-                c_child.parent = c_parent
                 c_child = c_child.next
 
         if has_text:
