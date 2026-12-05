@@ -3,7 +3,7 @@ include setup.py setupinfo.py versioninfo.py buildlibxml.py
 include patch_lxml_deplibs.py libxslt-*backport*.patch
 include test.py
 include update-error-constants.py
-include MANIFEST.in Makefile requirements.txt
+include MANIFEST.in Makefile requirements.txt benchmark-requirements.txt
 include CHANGES.txt CREDITS.txt INSTALL.txt LICENSES.txt README.rst TODO.txt
 include tools/*.py tools/manylinux/*.sh
 include src/lxml/*.c src/lxml/html/*.c
@@ -15,7 +15,7 @@ recursive-include src/lxml/isoschematron *.rng *.xsl *.txt
 recursive-include src/lxml/tests *.rng *.rnc *.xslt *.xml *.dtd *.xsd *.sch *.html *.txt
 recursive-include src/lxml/html/tests *.data *.txt
 recursive-include samples *.xml
-recursive-include benchmark *.py
+recursive-include benchmark *.py *.ini *.rst
 recursive-include doc *.py *.txt *.html *.css *.xml *.mgp pubkey.asc Makefile
 recursive-include doc/html/apidoc *.js *.png *.inv
 recursive-include doc/s5/ui *.gif *.htc *.png *.js
