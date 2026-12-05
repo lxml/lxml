@@ -4191,10 +4191,11 @@ class ETreeOnlyTestCase(HelperTestCase):
         self.assertEqual(count("a[.='xhuy']"), 1)
         self.assertEqual(count(".[a='huhu']"), 1)
 
-        # Entities expanding to nothing must not make the search walk 10**9 references.
+        # Entities expanding to nothing stop matching after 1000 expansions instead of walking
+        # all 10**4 references; deeper nesting hits libxml2's own amplification limit.
         entities = ['<!ENTITY e0 "">'] + [
-            f'<!ENTITY e{i} "{f"&e{i-1};" * 10}">' for i in range(1, 10)]
-        root = etree.XML(f'<!DOCTYPE r [{"".join(entities)}]><r><a>&e9;</a></r>', parser)
+            f'<!ENTITY e{i} "{f"&e{i-1};" * 10}">' for i in range(1, 5)]
+        root = etree.XML(f'<!DOCTYPE r [{"".join(entities)}]><r><a>&e4;</a></r>', parser)
         self.assertEqual(count("a[.='']"), 0)
 
     def test_find_bytearray_tag_in_findall_iteration(self):
