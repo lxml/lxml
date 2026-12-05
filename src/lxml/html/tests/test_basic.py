@@ -70,6 +70,96 @@ class TestBasicFeatures(unittest.TestCase):
         self.assertIsNone(doc.head)
         self.assertIsNone(doc.body)
 
+    def test_tostring_meta_content_type(self):
+        source = (
+            '<html><head><meta http-equiv="Content-Type" content="text/html">'
+            '<title>t</title></head><body><p>x</p></body></html>')
+        doc = html.fromstring(source)
+        self.assertEqual(
+            html.tostring(doc),
+            b'<html><head><title>t</title></head><body><p>x</p></body></html>')
+        self.assertEqual(
+            html.tostring(doc, include_meta_content_type=True),
+            source.encode())
+        # The tree itself is left unchanged.
+        self.assertEqual(len(doc.head), 2)
+
+    def test_tostring_meta_content_type_restores_tree(self):
+        # The elements are taken out of the tree only while it is being
+        # serialised, so the tree must come back exactly as it was,
+        # surrounding text included.
+        source = (
+            '<div>a'
+            '<meta http-equiv="Content-Type" content="text/html">b'
+            '<meta http-equiv="Content-Type" content="text/plain">c'
+            '<span>s</span>d'
+            '<meta http-equiv="Content-Type">e'
+            '</div>')
+        div = html.fromstring(source)
+        self.assertEqual(
+            html.tostring(div), b'<div>abc<span>s</span>de</div>')
+        self.assertEqual(
+            html.tostring(div, include_meta_content_type=True),
+            source.encode())
+        self.assertEqual(
+            [el.tag for el in div], ['meta', 'meta', 'span', 'meta'])
+        self.assertEqual(div.text, 'a')
+        self.assertEqual([el.tail for el in div], ['b', 'c', 'd', 'e'])
+
+    def test_tostring_meta_content_type_keeps_empty_text(self):
+        # Moving the tail text around must not turn an empty string into None
+        # (or the other way round), because XPath can tell the two apart.
+        div = html.Element('div')
+        div.text = ''
+        meta = html.Element('meta', {'http-equiv': 'Content-Type'})
+        meta.tail = 'x'
+        div.append(meta)
+        span = html.Element('span')
+        span.tail = ''
+        div.append(span)
+        meta = html.Element('meta', {'http-equiv': 'Content-Type'})
+        meta.tail = 'y'
+        div.append(meta)
+
+        text_nodes = div.xpath('count(text())')
+        self.assertEqual(html.tostring(div), b'<div>x<span></span>y</div>')
+        self.assertEqual(div.text, '')
+        self.assertEqual(div[1].tail, '')
+        self.assertEqual(div.xpath('count(text())'), text_nodes)
+
+    def test_tostring_meta_content_type_many(self):
+        # Many adjacent tags must not be reordered by the detaching, and the
+        # text that moves while they are out of the tree must not be copied
+        # once per tag.
+        count = 500
+        source = '<div>t%s</div>' % ''.join(
+            '<meta http-equiv="Content-Type" content="%d">%d' % (i, i)
+            for i in range(count))
+        tails = [str(i) for i in range(count)]
+        div = html.fromstring(source)
+        self.assertEqual(
+            html.tostring(div, encoding='unicode'),
+            '<div>t%s</div>' % ''.join(tails))
+        self.assertEqual(
+            html.tostring(div, include_meta_content_type=True,
+                          encoding='unicode'),
+            source)
+        self.assertEqual([el.get('content') for el in div], tails)
+        self.assertEqual([el.tail for el in div], tails)
+        self.assertEqual(div.text, 't')
+
+    def test_tostring_meta_content_type_in_text(self):
+        # Text that only looks like the meta tag must be written unchanged,
+        # especially when it is unescaped (script, style, comments).
+        source = (
+            '<div><style>p{}<meta http-equiv="Content-Type"</style>'
+            '<!--</style><img src=x onerror=alert(1)>-->'
+            '<script>var m = \'<meta http-equiv="Content-Type" content="">\';</script>'
+            '</div>')
+        div = html.fromstring(source)
+        self.assertEqual(html.tostring(div, encoding='unicode'), source)
+        self.assertEqual(html.tostring(div), source.encode())
+
 
 def test_suite():
     suite = unittest.TestSuite()
