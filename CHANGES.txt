@@ -94,6 +94,13 @@ Bugs fixed
   left-over events of the failed document, which could refer to elements that were already freed.
   Patch by Pierre-Yves Le Borgne.
 
+* LP#2115529, GH#615: In PyPy, lxml did not release the GIL around calls into libxml2 and libxslt
+  and did not lock parsers and XPath evaluators that are shared between threads.
+  Threads that wait for each other could deadlock, e.g. a thread that parses a URL or pipe
+  which another thread serves, or a thread that waits for a lock which another thread holds
+  while it runs Python code.
+  Patch by Pierre-Yves Le Borgne.
+
 * GH#554, GH#610, GH#612, GH#625: Some test portability issues were resolved.
   Patches by Pierre-Louis Peeters and Pierre-Yves Le Borgne.
 
@@ -112,6 +119,9 @@ Other changes
 
 * LP#2175761: The C code that Cython generates for ``lxml.etree`` no longer depends on ``PYTHONHASHSEED``.
   The C types that Cython inferred for some untyped variables depended on the string hash seed.
+  Patch by Pierre-Yves Le Borgne.
+
+* GH#615: The ``--without-threading`` build option was removed.
   Patch by Pierre-Yves Le Borgne.
 
 
