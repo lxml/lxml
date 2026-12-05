@@ -12,6 +12,16 @@ See https://lxml.de/sax.html
 
 
 from xml.sax.handler import ContentHandler
+try:
+    from xml.sax.handler import LexicalHandler
+except ImportError:
+    # Python 3.9
+    class LexicalHandler:
+        def comment(self, content): pass
+        def startDTD(self, name, public_id, system_id): pass
+        def endDTD(self): pass
+        def startCDATA(self): pass
+        def endCDATA(self): pass
 from lxml import etree
 from lxml.etree import ElementTree, SubElement
 from lxml.etree import Comment, ProcessingInstruction
@@ -36,8 +46,10 @@ def _getNsTag(tag):
         return None, tag
 
 
-class ElementTreeContentHandler(ContentHandler):
+class ElementTreeContentHandler(ContentHandler, LexicalHandler):
     """Build an lxml ElementTree from SAX events.
+
+    To keep comments, also register it as the parser's lexical handler.
     """
     def __init__(self, makeelement=None):
         ContentHandler.__init__(self)
@@ -134,20 +146,25 @@ class ElementTreeContentHandler(ContentHandler):
         self._new_mappings.clear()
 
     def processingInstruction(self, target, data):
+        self._append_node(ProcessingInstruction(target, data))
+
+    def comment(self, content):
+        self._append_node(Comment(content))
+
+    def _append_node(self, node):
         self._flush_text()
-        pi = ProcessingInstruction(target, data)
         if self._root is None:
-            self._root_siblings.append(pi)
+            self._root_siblings.append(node)
         elif self._stack:
-            self._stack[-1].append(pi)
+            self._stack[-1].append(node)
         else:
-            # The root is already closed, so this PI is a following sibling.
+            # The root is already closed, so this node is a following sibling.
             sibling = self._root
             follower = sibling.getnext()
             while follower is not None:
                 sibling = follower
                 follower = sibling.getnext()
-            sibling.addnext(pi)
+            sibling.addnext(node)
 
     def endElementNS(self, ns_name, qname):
         self._flush_text()

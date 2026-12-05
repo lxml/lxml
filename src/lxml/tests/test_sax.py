@@ -67,6 +67,18 @@ class ETreeSaxTestCase(HelperTestCase):
         self.assertEqual('t', sibling.target)
         self.assertIsNone(sibling.getnext())
 
+    def test_etree_sax_handler_comment(self):
+        import xml.sax
+        handler = sax.ElementTreeContentHandler()
+        parser = xml.sax.make_parser()
+        parser.setContentHandler(handler)
+        parser.setProperty(xml.sax.handler.property_lexical_handler, handler)
+        parser.parse(BytesIO(
+            b'<!--x--><a>one<!--c-->two<b/>three<!--d-->four</a><!--y-->'))
+        self.assertEqual(
+            b'<!--x--><a>one<!--c-->two<b/>three<!--d-->four</a><!--y-->',
+            etree.tostring(handler.etree))
+
     def test_etree_sax_attributes(self):
         tree = self.parse('<a aa="5">ab<b b="5"/>ba</a>')
         xml_out = self._saxify_serialize(tree)
