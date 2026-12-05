@@ -73,6 +73,20 @@ class TestRewriteLinks(unittest.TestCase):
         self.assertEqual(doc.find('.//style').text, '')
         self.assertNotIn('style', doc.find('.//div').attrib)
 
+    def test_resolve_base_href_cannot_inject_markup(self):
+        # The "<base href>" is part of the document and is resolved into the
+        # links in <style> text, which the HTML serialiser writes unescaped.
+        doc = html.fromstring(
+            '<html><head><base href="</style><script>alert(1)</script>/">'
+            '<style>a{b:url(img.png)}</style></head><body></body></html>')
+        doc.make_links_absolute('http://example.com/dir/page.html')
+        serialised = html.tostring(doc, encoding='unicode')
+        self.assertEqual([], html.fromstring(serialised).findall('.//script'))
+        self.assertEqual(
+            doc.find('.//style').text,
+            'a{b:url(http://example.com/dir/'
+            '%3C/style%3E%3Cscript%3Ealert(1)%3C/script%3E/img.png)}')
+
 import lxml.html
 
 
