@@ -525,9 +525,9 @@ class HtmlMixin:
                             value = urljoin(codebase, value)
                         yield (el, 'archive', value, match.start())
             else:
-                for attrib, value in attribs.items():
-                    if attrib in link_attrs:
-                        yield (el, attrib, value, 0)
+                for attr_name in attribs:
+                    if attr_name in link_attrs:
+                        yield (el, attr_name, attribs[attr_name], 0)
             if tag == 'meta':
                 http_equiv = attribs.get('http-equiv', '').lower()
                 if http_equiv == 'refresh':
