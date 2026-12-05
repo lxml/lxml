@@ -66,7 +66,9 @@ Bugs fixed
   Patch by Pierre-Yves Le Borgne.
 
 * LP#2175573: Reading the ``message`` or ``filename`` of a shared error log entry from several
-  threads at the same time could crash in free-threaded Python.
+  threads at the same time could crash in free-threaded Python.  With file system encodings
+  that Python decodes in Python code, such as KOI8-R, the ``filename`` could also come out
+  garbled with the GIL.
   Patch by Pierre-Yves Le Borgne.
 
 * A few out-of-memory cases now raise ``MemoryError`` with libxml2 2.13+.
