@@ -258,10 +258,10 @@ cdef class iterwalk:
     by calling the ``skip_subtree()`` method.
     """
     cdef _MultiTagMatcher _matcher
-    cdef list   _node_stack
-    cdef list   _events
-    cdef Py_ssize_t _event_index
+    cdef list[tuple]  _node_stack
+    cdef list[tuple]  _events
     cdef object _include_siblings
+    cdef Py_ssize_t _event_index
     cdef int    _index
     cdef int    _event_filter
     cdef _IterwalkSkipStates _skip_state
