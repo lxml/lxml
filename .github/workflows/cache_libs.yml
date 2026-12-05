@@ -2,6 +2,7 @@ name: Cache library dependencies
 
 on:
   workflow_call:
+    # NOTE: Windows library versions are defined in vcpkg.json
     inputs:
       ZLIB_VERSION:
         default: "1.4"
@@ -19,22 +20,6 @@ on:
         default: "1.1.45"
         required: false
         type: string
-      WIN_ZLIB_VERSION:
-        default: "1.4"
-        required: false
-        type: string
-      WIN_LIBICONV_VERSION:
-        default: "1.19"
-        required: false
-        type: string
-      WIN_LIBXML2_VERSION:
-        default: "2.11.9"
-        required: false
-        type: string
-      WIN_LIBXSLT_VERSION:
-        default: "1.1.45"
-        required: false
-        type: string
 
     outputs:
       ZLIB_VERSION:
@@ -45,14 +30,6 @@ on:
         value: ${{ inputs.LIBXML2_VERSION }}
       LIBXSLT_VERSION:
         value: ${{ inputs.LIBXSLT_VERSION }}
-      WIN_ZLIB_VERSION:
-        value: ${{ inputs.WIN_ZLIB_VERSION }}
-      WIN_LIBICONV_VERSION:
-        value: ${{ inputs.WIN_LIBICONV_VERSION }}
-      WIN_LIBXML2_VERSION:
-        value: ${{ inputs.WIN_LIBXML2_VERSION }}
-      WIN_LIBXSLT_VERSION:
-        value: ${{ inputs.WIN_LIBXSLT_VERSION }}
 
 
 jobs:
@@ -61,12 +38,15 @@ jobs:
       fail-fast: false
       matrix:
         os:
-          - "ubuntu-22.04"
-          - "ubuntu-22.04-arm"
+          - "ubuntu-24.04"
+          - "ubuntu-24.04-arm"
           - "macos-latest"
-          - "windows-2022"    # win32
-          - "windows-latest"  # win_amd64
           - "windows-11-arm"
+        include:
+          - os: "windows-2022"
+            windows-arch: "win32"
+          - os: "windows-2022"
+            windows-arch: "win64"
 
     runs-on: ${{ matrix.os }}
 
@@ -87,18 +67,9 @@ jobs:
           libs/*.xz
           libs/*.gz
           libs/*.zip
-        key: libs-${{ runner.os }}-${{ matrix.os == 'windows-2022' && 'i686' || runner.arch }}-${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}-${{ env.LIBICONV_VERSION }}-${{ env.ZLIB_VERSION }}
+        key: libs-${{ runner.os }}-${{ matrix.windows-arch == 'win32' && 'i686' || runner.arch }}-${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}-${{ env.LIBICONV_VERSION }}-${{ env.ZLIB_VERSION }}
 
     - name: Download latest libraries
       env:
         GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: python3 buildlibxml.py --download-only  ${{ matrix.os == 'windows-2022' && 'win32' || '' }}
-
-    - name: Check Windows library versions
-      if: ${{ contains(matrix.os, 'windows-') }}
-      run: |
-        bash -c '
-        for file in  libs/zlib-${{ inputs.WIN_ZLIB_VERSION }}.*.zip  libs/iconv-${{ inputs.WIN_LIBICONV_VERSION }}.*.zip  libs/libxml2-${{ inputs.WIN_LIBXML2_VERSION }}.*.zip  libs/libxslt-${{ inputs.WIN_LIBXSLT_VERSION }}.*.zip; do
-            [[ -f "$file" ]] || { echo "MISSING: $file" ; exit 1; }
-        done
-        '
+      run: python3 buildlibxml.py --download-only  ${{ matrix.windows-arch }}
