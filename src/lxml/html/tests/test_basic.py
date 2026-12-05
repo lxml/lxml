@@ -70,6 +70,15 @@ class TestBasicFeatures(unittest.TestCase):
         self.assertIsNone(doc.head)
         self.assertIsNone(doc.body)
 
+    def test_fragment_fromstring_create_parent_keeps_base_url(self):
+        for create_parent in (True, 'section'):
+            el = html.fragment_fromstring(
+                'text <br> <a href="a">A</a>', create_parent=create_parent,
+                base_url='http://example.com/dir/')
+            self.assertEqual(el.base_url, 'http://example.com/dir/')
+            el.make_links_absolute()
+            self.assertEqual(el.find('a').get('href'), 'http://example.com/dir/a')
+
 
 def test_suite():
     suite = unittest.TestSuite()
