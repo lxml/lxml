@@ -17,7 +17,7 @@ DESTRUCTOR_NAME = b'destructor:xmlFreeDoc'
 class ExternalDocumentTestCase(HelperTestCase):
     def setUp(self):
         try:
-            __import__('ctypes')
+            from ctypes import pythonapi
         except ImportError:
             raise unittest.SkipTest("ctypes support missing")
 
