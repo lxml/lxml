@@ -54,6 +54,15 @@ Bugs fixed
 Other changes
 -------------
 
+* GH#563: ``lxml.html.tostring()`` no longer removes ``<meta http-equiv="Content-Type">``
+  tags from its output, and the ``include_meta_content_type`` option is deprecated and
+  ignored.  The removal ran a regular expression over the serialised result, which also
+  matched that text in comments and in ``<script>`` and ``<style>`` content, where libxml2
+  writes it unescaped, and then deleted everything up to the next ``>``.  It also never
+  touched the HTML5 ``<meta charset="...">`` equivalent.  Encoding declarations should be
+  set or removed in the tree before serialising instead.
+  Patch by Nayana-Naik73.
+
 * Binary wheels use libxml2 2.15.4, libxslt 1.1.45, libiconv 1.19 and zlib 1.4, also on Windows.
   The old ``manylinux2014`` wheels use libiconv 1.18 due to build incompatibilities.
   Some libxml2 features that are pending upstream removal are explicitly enabled:

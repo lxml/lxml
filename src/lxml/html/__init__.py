@@ -1771,93 +1771,19 @@ def xhtml_to_html(xhtml):
         el.tag = el.tag[prefix_len:]
 
 
-_META_TAGS = ('meta', '{%s}meta' % XHTML_NAMESPACE)
-
-# Entry types built by _detach_meta_content_type() and replayed by
-# _reattach_meta_content_type().
-_UNDO_TEXT = 0     # (_UNDO_TEXT, node, attribute name, original value)
-_UNDO_ELEMENT = 1  # (_UNDO_ELEMENT, parent, preceding sibling, element)
+# Sentinel for the deprecated include_meta_content_type option of tostring(),
+# so that passing it stays a no-op instead of becoming an error.
+_UNUSED = object()
 
 
-def _detach_meta_content_type(doc):
-    # Take the Content-Type meta tags out of the tree for the duration of the
-    # serialisation instead of deleting them from the serialised output, where
-    # a regex cannot tell a real tag from the same text inside a comment or a
-    # <script> or <style> element.  Nothing is copied, and the entries that are
-    # returned let _reattach_meta_content_type() put the tree back exactly as
-    # it was.  If the detaching itself fails half way through, the tree is
-    # restored before the error propagates.
-    if not isinstance(doc, (etree._Element, etree._ElementTree)):
-        return ()
-    metas = [meta for meta in doc.iter(*_META_TAGS)
-             if meta.get('http-equiv') == 'Content-Type'
-             and meta.getparent() is not None]  # a root element cannot be removed
-    if not metas:
-        return ()
-    # Parents and siblings are read before anything is removed, so that
-    # adjacent meta tags are inserted back in their original order.
-    found = [(meta.getparent(), meta.getprevious(), meta) for meta in metas]
-
-    # A tag disappears from the output but its tail text stays, so the tail
-    # moves to the preceding sibling (or into the parent's text).  The new
-    # values are collected per node and written once, which keeps this linear
-    # for a document with many adjacent Content-Type tags.
-    detached = set(metas)
-    moved_text = {}
-    for parent, previous, meta in found:
-        if not meta.tail:
-            continue
-        while previous is not None and previous in detached:
-            previous = previous.getprevious()
-        if previous is None:
-            node, attribute = parent, 'text'
-        else:
-            node, attribute = previous, 'tail'
-        try:
-            moved_text[node][2].append(meta.tail)
-        except KeyError:
-            moved_text[node] = (attribute, getattr(node, attribute), [meta.tail])
-
-    undo = []
-    try:
-        for node, (attribute, original, tails) in moved_text.items():
-            # The original value is remembered rather than sliced back off
-            # afterwards, so that an empty string does not return as None.
-            undo.append((_UNDO_TEXT, node, attribute, original))
-            setattr(node, attribute, (original or '') + ''.join(tails))
-        for parent, previous, meta in found:
-            parent.remove(meta)  # takes the tail text along with the element
-            undo.append((_UNDO_ELEMENT, parent, previous, meta))
-    except BaseException:
-        _reattach_meta_content_type(undo)
-        raise
-    return undo
-
-
-def _reattach_meta_content_type(undo):
-    # Undo _detach_meta_content_type() in the order the changes were made.
-    # Each element goes back directly after the sibling it followed before,
-    # which is already in place by then if it was detached as well.
-    for entry in undo:
-        if entry[0] == _UNDO_TEXT:
-            _, node, attribute, original = entry
-            setattr(node, attribute, original)
-        else:
-            _, parent, previous, meta = entry
-            if previous is None:
-                parent.insert(0, meta)
-            else:
-                previous.addnext(meta)
-
-
-def tostring(doc, pretty_print=False, include_meta_content_type=False,
+def tostring(doc, pretty_print=False, include_meta_content_type=_UNUSED,
              encoding=None, method="html", with_tail=True, doctype=None):
     """Return an HTML string representation of the document.
 
-    Note: if include_meta_content_type is true this will create a
-    ``<meta http-equiv="Content-Type" ...>`` tag in the head;
-    regardless of the value of include_meta_content_type any existing
-    ``<meta http-equiv="Content-Type" ...>`` tag will be removed
+    Note: the ``include_meta_content_type`` option is deprecated and no
+    longer has an effect.  Existing ``<meta http-equiv="Content-Type" ...>``
+    tags are serialised like any other element, and none is generated.  Set
+    or remove them in the tree before serialising if you need to.
 
     The ``encoding`` argument controls the output encoding (defaults to
     ASCII, with &#...; character references for any characters outside
@@ -1913,16 +1839,16 @@ def tostring(doc, pretty_print=False, include_meta_content_type=False,
         <!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd">
         <html><body><p>Hello<br>world!</p></body></html>
     """
-    if method == 'html' and not include_meta_content_type:
-        detached_meta = _detach_meta_content_type(doc)
-    else:
-        detached_meta = ()
-    try:
-        return etree.tostring(doc, method=method, pretty_print=pretty_print,
-                              encoding=encoding, with_tail=with_tail,
-                              doctype=doctype)
-    finally:
-        _reattach_meta_content_type(detached_meta)
+    if include_meta_content_type is not _UNUSED:
+        import warnings
+        warnings.warn(
+            "The 'include_meta_content_type' option of lxml.html.tostring() no longer has "
+            "any effect and will eventually be removed.  Content-Type meta tags in the tree "
+            "are now serialised like any other element.",
+            DeprecationWarning, stacklevel=2)
+    return etree.tostring(doc, method=method, pretty_print=pretty_print,
+                          encoding=encoding, with_tail=with_tail,
+                          doctype=doctype)
 
 
 tostring.__doc__ = __fix_docstring(tostring.__doc__)
