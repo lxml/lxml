@@ -12,6 +12,16 @@ See https://lxml.de/sax.html
 
 
 from xml.sax.handler import ContentHandler
+try:
+    from xml.sax.handler import LexicalHandler
+except ImportError:
+    # Python 3.9
+    class LexicalHandler:
+        def comment(self, content): pass
+        def startDTD(self, name, public_id, system_id): pass
+        def endDTD(self): pass
+        def startCDATA(self): pass
+        def endCDATA(self): pass
 from lxml import etree
 from lxml.etree import ElementTree, SubElement
 from lxml.etree import Comment, ProcessingInstruction
@@ -36,26 +46,36 @@ def _getNsTag(tag):
         return None, tag
 
 
-class ElementTreeContentHandler(ContentHandler):
+class ElementTreeContentHandler(ContentHandler, LexicalHandler):
     """Build an lxml ElementTree from SAX events.
+
+    To keep comments, also register it as the parser's lexical handler.
     """
     def __init__(self, makeelement=None):
         ContentHandler.__init__(self)
         self._root = None
         self._root_siblings = []
-        self._element_stack = []
+        self._stack = []
         self._default_ns = None
         self._ns_mapping = { None : [None] }
         self._new_mappings = {}
+        self._text = []
         if makeelement is None:
             makeelement = etree.Element
         self._makeelement = makeelement
 
     def _get_etree(self):
         "Contains the generated ElementTree after parsing is finished."
+        self._flush_text()
         return ElementTree(self._root)
 
     etree = property(_get_etree, doc=_get_etree.__doc__)
+
+    @property
+    def _element_stack(self):
+        # Subclasses use this to add nodes; flush first so buffered text lands before them.
+        self._flush_text()
+        return self._stack
 
     def setDocumentLocator(self, locator):
         pass
@@ -92,6 +112,7 @@ class ElementTreeContentHandler(ContentHandler):
         return el_tag
 
     def startElementNS(self, ns_name, qname, attributes=None):
+        self._flush_text()
         el_name = self._buildTag(ns_name)
         if attributes:
             attrs = {}
@@ -109,7 +130,7 @@ class ElementTreeContentHandler(ContentHandler):
         else:
             attrs = None
 
-        element_stack = self._element_stack
+        element_stack = self._stack
         if self._root is None:
             element = self._root = \
                       self._makeelement(el_name, attrs, self._new_mappings)
@@ -125,22 +146,29 @@ class ElementTreeContentHandler(ContentHandler):
         self._new_mappings.clear()
 
     def processingInstruction(self, target, data):
-        pi = ProcessingInstruction(target, data)
+        self._append_node(ProcessingInstruction(target, data))
+
+    def comment(self, content):
+        self._append_node(Comment(content))
+
+    def _append_node(self, node):
+        self._flush_text()
         if self._root is None:
-            self._root_siblings.append(pi)
-        elif self._element_stack:
-            self._element_stack[-1].append(pi)
+            self._root_siblings.append(node)
+        elif self._stack:
+            self._stack[-1].append(node)
         else:
-            # The root is already closed, so this PI is a following sibling.
+            # The root is already closed, so this node is a following sibling.
             sibling = self._root
             follower = sibling.getnext()
             while follower is not None:
                 sibling = follower
                 follower = sibling.getnext()
-            sibling.addnext(pi)
+            sibling.addnext(node)
 
     def endElementNS(self, ns_name, qname):
-        element = self._element_stack.pop()
+        self._flush_text()
+        element = self._stack.pop()
         el_tag = self._buildTag(ns_name)
         if el_tag != element.tag:
             raise SaxError("Unexpected element closed: " + el_tag)
@@ -154,7 +182,16 @@ class ElementTreeContentHandler(ContentHandler):
         self.endElementNS((None, name), name)
 
     def characters(self, data):
-        last_element = self._element_stack[-1]
+        self._stack[-1]  # raise IndexError outside of the root element, as before
+        # Collect the chunks and join them once, appending each one to .text is quadratic.
+        self._text.append(data)
+
+    def _flush_text(self):
+        if not self._text:
+            return
+        data = ''.join(self._text)
+        self._text.clear()
+        last_element = self._stack[-1]
         try:
             # if there already is a child element, we must append to its tail
             last_element = last_element[-1]
