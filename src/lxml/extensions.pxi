@@ -150,7 +150,7 @@ cdef class _BaseContext:
         the write lock again if the run returned to the update lock for the Python code.
         Returns 1 if it did, so that the caller returns to the update lock afterwards.
         """
-        if python.PyThread_get_thread_ident() != self._run_thread:
+        if <unsigned long> python.PyThread_get_thread_ident() != self._run_thread:
             raise RuntimeError(
                 "XSLT templates can only be applied in the thread that runs the transformation")
         if not self._doc_downgraded:
