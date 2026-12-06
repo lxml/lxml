@@ -267,7 +267,7 @@ Viewing your HTML
 A handy method for viewing your HTML:
 ``lxml.html.open_in_browser(lxml_doc)`` will write the document to
 disk and open it in a browser (with the `webbrowser module
-<http://python.org/doc/current/lib/module-webbrowser.html>`_).
+<https://docs.python.org/3/library/webbrowser.html>`_).
 
 Working with links
 ==================

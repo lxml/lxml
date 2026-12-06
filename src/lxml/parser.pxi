@@ -130,8 +130,6 @@ cdef class _ParserDictionary:
         With the GIL, the caller must hold it until unlock(), or use lock_owned().
         """
         cdef dict_owner_id owner
-        if not config.ENABLE_THREADING:
-            return False
         owner = load_dict_owner(&self._owner)
         if owner:
             if owner == _currentDictOwnerId():
@@ -153,8 +151,6 @@ cdef class _ParserDictionary:
         """
         global _owned_dict_count
         cdef dict_owner_id my_id
-        if not config.ENABLE_THREADING:
-            return False
         my_id = _currentDictOwnerId()
         if load_dict_owner(&self._owner) == my_id:
             return False
@@ -176,8 +172,6 @@ cdef class _ParserDictionary:
         that may wait for other users of the dict.  Returns True if the caller must call
         lock_owned() afterwards.
         """
-        if not config.ENABLE_THREADING:
-            return False
         if load_dict_owner(&self._owner) != _currentDictOwnerId():
             return False
         self.unlock_owned()
@@ -861,15 +855,14 @@ cdef class _ParserContext(_ResolverContext):
         cdef int result
         cdef unsigned long current_tid
         cdef bint owns_dict
-        if config.ENABLE_THREADING:
-            current_tid = python.PyThread_get_thread_ident() + 1  # allow 0 == no thread
-            if self._lock_owner_tid == current_tid:
-                raise RuntimeError("Parser is already used by this thread. Raising to prevent deadlock.")
-            # Lock the dict first: its owner may start a parser run, e.g. in XInclude.
-            owns_dict = self._dict.lock_owned()
-            self._lock.acquire()
-            self._lock_owner_tid = current_tid
-            self._owns_dict = owns_dict
+        current_tid = python.PyThread_get_thread_ident() + 1  # allow 0 == no thread
+        if self._lock_owner_tid == current_tid:
+            raise RuntimeError("Parser is already used by this thread. Raising to prevent deadlock.")
+        # Lock the dict first: its owner may start a parser run, e.g. in XInclude.
+        owns_dict = self._dict.lock_owned()
+        self._lock.acquire()
+        self._lock_owner_tid = current_tid
+        self._owns_dict = owns_dict
         self._error_log.clear()
         self._doc = None
         # Connect the lxml error log with libxml2's error handling. In the case of parsing
@@ -885,8 +878,7 @@ cdef class _ParserContext(_ResolverContext):
             try:
                 self._validator.connect(self._c_ctxt, self._error_log)
             except:
-                if config.ENABLE_THREADING:
-                    self._releaseLocks()
+                self._releaseLocks()
                 raise
         return 0
 
@@ -909,8 +901,7 @@ cdef class _ParserContext(_ResolverContext):
             self._doc = None
             self._c_ctxt.sax.serror = NULL
         finally:
-            if config.ENABLE_THREADING:
-                self._releaseLocks()
+            self._releaseLocks()
         return 0
 
     cdef object _handleParseResult(self, _BaseParser parser,

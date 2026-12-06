@@ -52,12 +52,26 @@ def build_libxml2xslt_via_vcpkg(download_dir, static_include_dirs, static_librar
 
     triplet = f'{vcpkg_arch}-windows-static-md'
     install_root = Path('build/vcpkg_installed')
-    command = ['vcpkg', 'install', f'--downloads-root={download_dir}', f'--triplet={triplet}', f'--x-install-root={install_root}']
+    # vcpkg hands the downloads directory on, as given, to the vcpkg processes that its build
+    # scripts start (e.g. to fetch ninja), and these run in the vcpkg root directory.
+    downloads_root = Path(download_dir).absolute()
+    command = ['vcpkg', 'install', f'--downloads-root={downloads_root}', f'--triplet={triplet}', f'--x-install-root={install_root}']
     if download_only:
         command += ["--only-downloads"]
 
-    import subprocess
-    subprocess.run(command, check=True)
+    # vcpkg downloads its tools (cmake, ninja) from GitHub releases. GitHub sometimes answers
+    # with the non-standard HTTP status 618 (expired temporary download link), which vcpkg does not
+    # retry. A new attempt gets a fresh redirect link.
+    for retry_after_seconds in (10, 30, 60, None):
+        try:
+            subprocess.run(command, check=True)
+        except subprocess.CalledProcessError as exc:
+            if retry_after_seconds is None:
+                raise
+            print(f"vcpkg failed with exit status {exc.returncode}, retrying in {retry_after_seconds} seconds…")
+            time.sleep(retry_after_seconds)
+        else:
+            break
 
     installed_path = Path('build/vcpkg_installed') / triplet
     include = installed_path / 'include'
@@ -391,6 +405,13 @@ def download_library(dest_dir, location, name, version_re, filename, version=Non
                 return dest_filepath
 
     if not file_exists(dest_filepath, digest=ARCHIVE_HASHES.get(filename)):
+        try:
+            # Provide debug information if downloading retrieves something else (e.g. an HTML error page).
+            if dest_filepath.exists():
+                with dest_filepath.open(mode='rb') as f:
+                    print(f"Downloaded incorrect file {filename}: size {dest_filepath.stat().st_size}, first bytes: {f.read(20)!r}")
+        except OSError:
+            pass
         raise RuntimeError(f"File download of {filename} failed to write the correct file.")
 
     return dest_filepath
