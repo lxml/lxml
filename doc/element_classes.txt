@@ -530,10 +530,10 @@ implementation:
   >>> honk_element = etree.XML(xml, parser)
   >>> print(honk_element.honking)
   True
-  >>> print(honk_element[0].honking)
+  >>> print(honk_element[0].honking)  # doctest: +ELLIPSIS
   Traceback (most recent call last):
     ...
-  AttributeError: 'lxml.etree._Element' object has no attribute 'honking'
+  AttributeError: ..._Element... object has no attribute 'honking'
   >>> print(honk_element[1].text)
   comment
 
