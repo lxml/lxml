@@ -518,22 +518,20 @@ cdef _write_cdata_string(tree.xmlOutputBuffer* buf, bytes bstring):
     cdef const char* c_pos = c_data
     cdef bint nothing_written = True
 
-    while True:
-        c_pos = <const char*> cstring_h.memchr(c_pos, b']', c_end - c_pos)
+    while c_end > c_pos:
+        c_pos = <const char*> cstring_h.memchr(c_pos, b']', c_end - c_pos - 1)
         if not c_pos:
             break
-        c_pos += 1
+        c_pos += 1  # next char <= c_end (NUL)
         next_char = c_pos[0]
         c_pos += 1
         if next_char != b']':
             continue
-        # Found ']]', c_pos points to next character.
+        # Found ']]', c_pos points to next character (or NUL).
         while c_pos[0] == b']':
             c_pos += 1
         if c_pos[0] != b'>':
-            if c_pos == c_end:
-                break
-            # c_pos[0] is neither ']' nor '>', continue with next character.
+            # c_pos[0] is neither ']' nor '>', continue with next character (or terminate at string end).
             c_pos += 1
             continue
 
@@ -1566,18 +1564,19 @@ cdef class _IncrementalFileWriter:
         # Names are written verbatim, so reject anything that could break out of the tag.
         # Unlike the tree API, this keeps accepting ':' in literal "prefix:name" names.
         name_is_valid = _htmlNameIsValid if c_method == OUTPUT_METHOD_HTML else _xmlNameIsValid
+        attr_name_is_valid = _htmlAttributeNameIsValid if c_method == OUTPUT_METHOD_HTML else _xmlNameIsValid
 
         if attrib is not None:
             for name, value in _iter_attrib(attrib):
                 if name not in _extra:
                     ns, name = _getNsTag(name)
-                    if not name_is_valid(_xcstr(name)):
+                    if not attr_name_is_valid(_xcstr(name)):
                         raise _buildWriterNameInvalidException(name, c_method, "attribute")
                     attributes.append((ns, name, _utf8(value)))
         if _extra:
             for name, value in _extra.iteritems():
                 ns, name = _getNsTag(name)
-                if not name_is_valid(_xcstr(name)):
+                if not attr_name_is_valid(_xcstr(name)):
                     raise _buildWriterNameInvalidException(name, c_method, "attribute")
                 attributes.append((ns, name, _utf8(value)))
         reversed_nsmap = {}

@@ -3,8 +3,10 @@ Tests for thread usage in lxml.etree.
 """
 
 
+import os
 import re
 import sys
+import tempfile
 import unittest
 import threading
 from queue import Queue, Empty
@@ -22,18 +24,15 @@ class ThreadingTestCase(HelperTestCase):
         thread.join()
 
     def _run_threads(self, count, func, main_func=None):
-        sync = threading.Event()
+        # No timeout: starting threads can take long on a busy machine.
+        sync = threading.Barrier(count + (main_func is not None))
         lock = threading.Lock()
         counter = dict(started=0, finished=0, failed=0)
 
         def sync_start(func):
             with lock:
-                started = counter['started'] + 1
-                counter['started'] = started
-            if started < count + (main_func is not None):
-                sync.wait(4)  # wait until the other threads have started up
-                assert sync.is_set()
-            sync.set()  # all waiting => go!
+                counter['started'] += 1
+            sync.wait()  # wait until the other threads have started up
             try:
                 func()
             except:
@@ -45,8 +44,15 @@ class ThreadingTestCase(HelperTestCase):
                     counter['finished'] += 1
 
         threads = [threading.Thread(target=sync_start, args=(func,)) for _ in range(count)]
-        for thread in threads:
-            thread.start()
+        for i, thread in enumerate(threads):
+            try:
+                thread.start()
+            except BaseException:
+                # Let the started threads fail instead of waiting for the others forever.
+                sync.abort()
+                for started_thread in threads[:i]:
+                    started_thread.join()
+                raise
         if main_func is not None:
             sync_start(main_func)
         for thread in threads:
@@ -862,6 +868,29 @@ class ThreadingTestCase(HelperTestCase):
                 el = root[i % child_count]
                 del el
         self._run_threads(10, testrun)
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), "needs os.mkfifo()")
+    def test_parse_file_written_by_thread(self):
+        # The parser releases the GIL while libxml2 waits for its input,
+        # so that another Python thread can write it.
+        xml = b'<root><a>A</a><b>B</b></root>'
+        with tempfile.TemporaryDirectory() as temp_dir:
+            fifo_path = os.path.join(temp_dir, 'input.xml')
+            os.mkfifo(fifo_path)
+
+            def write_document():
+                with open(fifo_path, 'wb') as f:
+                    f.write(xml)
+
+            writer = threading.Thread(target=write_document)
+            writer.start()
+            try:
+                tree = self.etree.parse(fifo_path)
+            finally:
+                # Let the writer finish if the parser did not open the pipe.
+                os.close(os.open(fifo_path, os.O_RDONLY | os.O_NONBLOCK))
+                writer.join()
+        self.assertEqual(xml, self.etree.tostring(tree))
 
 
 class ThreadPipelineTestCase(HelperTestCase):
