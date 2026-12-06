@@ -811,7 +811,9 @@ cdef class __ElementUnicodeResultC(str):
 
 
 class __ElementUnicodeResultPy(str):
-    # Implementation for Limited API
+    # Implementation for Limited API and PyPy.
+    __slots__ = ('_parent', 'attrname', 'is_tail')
+
     def getparent(self):
         return self._parent
 
