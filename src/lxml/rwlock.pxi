@@ -718,7 +718,7 @@ cdef class RWLock:
                 return 1
             # The last upgrade is ending, which does not wait for anything.
             state = UPGRADE_NONE
-            with nogil: pass
+            yield_gil()
 
         self._upgrade_lock.acquire()
 
