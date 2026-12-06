@@ -4248,7 +4248,9 @@ cdef inline _ErrorLog _newValidationErrorLog():
     return error_log
 
 
-cdef object _SlotWrapperType = type(object.__init__)
+# The type of '__call__' in a cdef class that implements it.  Not type(object.__init__),
+# which is the plain function type in PyPy, like that of '__call__()' written in Python.
+cdef object _SlotWrapperType = type(XPath.__call__)
 
 
 cdef class _Validator:
