@@ -158,13 +158,11 @@ cdef class _XPathEvaluatorBase:
 
     @cython.final
     cdef void _lock(self) noexcept:
-        if config.ENABLE_THREADING:
-            self._eval_lock.acquire()
+        self._eval_lock.acquire()
 
     @cython.final
     cdef void _unlock(self) noexcept:
-        if config.ENABLE_THREADING:
-            self._eval_lock.release()
+        self._eval_lock.release()
 
     @cython.final
     cdef _ErrorLog _publish_error_log(self):
