@@ -107,6 +107,15 @@ Bugs fixed
 Other changes
 -------------
 
+* GH#563: ``lxml.html.tostring()`` no longer removes ``<meta http-equiv="Content-Type">``
+  tags from its output, and the ``include_meta_content_type`` option is deprecated and
+  ignored.  The removal ran a regular expression over the serialised result, which also
+  matched that text in comments and in ``<script>`` and ``<style>`` content, where libxml2
+  writes it unescaped, and then deleted everything up to the next ``>``.  It also never
+  touched the HTML5 ``<meta charset="...">`` equivalent.  Encoding declarations should be
+  set or removed in the tree before serialising instead.
+  Patch by Nayana-Naik73.
+
 * GH#539: The Build on Windows now uses vcpkg.
   Patch by Kagami Sascha Rosylight.
 
