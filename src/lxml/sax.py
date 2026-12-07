@@ -61,7 +61,8 @@ class ElementTreeContentHandler(ContentHandler):
 
     @property
     def _element_stack(self):
-        # Subclasses use this to add nodes; flush first so buffered text lands before them.
+        # Some user side subclasses use this private interface to add nodes.
+        # Flush first so that buffered text lands before them.
         self._flush_text()
         return self._stack
 
@@ -165,7 +166,9 @@ class ElementTreeContentHandler(ContentHandler):
         self.endElementNS((None, name), name)
 
     def characters(self, data):
-        self._stack[-1]  # raise IndexError outside of the root element, as before
+        # A previous implementation raised IndexError for text outside of the root element,
+        # so we keep emulating that for user code that handles that error.
+        self._stack[-1]
         # Collect the chunks and join them once, appending each one to .text is quadratic.
         self._text.append(data)
 
