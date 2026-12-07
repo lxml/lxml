@@ -532,80 +532,48 @@ cdef void _cleanUpFromNamespaceAdaptation(xmlNode* c_start_node,
             c_ns.next = c_del_ns_list
 
 
-cdef int moveNodeToDocument(_Document doc, _Document source_doc, xmlDoc* c_source_doc,
-                            xmlNode* c_element) except -1:
-    """Fix the xmlNs pointers of a node and its subtree that were moved.
+cdef size_t _reconcileNamespaces(_Document doc, xmlNode* c_element) except? -1:
+    """Reconcile namespace pointers in a node and its subtree.
 
-    Originally copied from libxml2's xmlReconciliateNs().  Expects
-    libxml2 doc pointers of node to be correct already, but fixes
-    _Document references.
+    This pass follows libxml2's xmlReconciliateNs() approach:
 
-    For each node in the subtree, we do this:
+    1) Remove namespace declarations that are redundant with declarations
+       on the node's ancestors.
 
-    1) Remove redundant declarations of namespace that are already
-       defined in its parents.
+    2) Replace namespace pointers not covered by declarations on the node
+       or its ancestors with equivalent in-tree declarations (which may
+       use a different prefix), declaring a namespace on the node when
+       needed.
 
-    2) Replace namespaces that are *not* defined on the node or its
-       parents by the equivalent namespace declarations that *are*
-       defined on the node or its parents (possibly using a different
-       prefix).  If a namespace is unknown, declare a new one on the
-       node.
+    Declarations removed in step 1 are freed only after the full subtree
+    has been traversed and all references to them have been replaced.
 
-    3) Reassign the names of tags and attribute from the dict of the
-       target document *iff* it is different from the dict used in the
-       source subtree.
-
-    4) If the subtree comes from another Document ('source_doc'), set
-       the Document reference of its proxies to the new Document.
-
-    Note that the namespace declarations are removed from the tree in
-    step 1), but freed only after the complete subtree was traversed
-    and all occurrences were replaced by tree-internal pointers.
-
-    The caller must hold the write locks of both Documents, and a
-    reference to 'source_doc'.
+    Return the number of proxies in the subtree so callers that also move
+    the node between documents can update document references without
+    traversing the subtree again.
     """
-    cdef Py_ssize_t proxy_count
     if not tree._isElementOrXInclude(c_element):
         return 0
 
-    proxy_count = _fixMovedNodeNames(doc, c_source_doc, c_element)
-
-    if proxy_count and source_doc is not doc:
-        # The proxies (and pending releases) of the source document change under its
-        # proxy lock, and the target document's proxy lock protects the result.
-        _lockProxiesOf(doc, source_doc)
-        fixElementDocument(c_element, doc, source_doc, <size_t> proxy_count)
-        _unlockProxiesOf(doc, source_doc)
-    return 0
+    doc.lock_proxies()
+    try:
+        return _reconcileNamespaces_locked(doc, c_element)
+    finally:
+        doc.unlock_proxies()
 
 
-cdef void _lockProxiesOf(_Document doc, _Document other_doc) noexcept:
-    # Lock two different documents in the same order as RWLock.lock_write_with().
-    if <void*> doc < <void*> other_doc:
-        other_doc.lock_proxies()
-        doc.lock_proxies()
-    else:
-        doc.lock_proxies()
-        other_doc.lock_proxies()
+cdef size_t _reconcileNamespaces_locked(_Document doc, xmlNode* c_element) except? -1:
+    """Namespace pass for callers holding the document's proxy lock, or the write
+    locks of the documents of a move (see moveNodeToDocument()).
 
-
-cdef void _unlockProxiesOf(_Document doc, _Document other_doc) noexcept:
-    doc.unlock_proxies()
-    other_doc.unlock_proxies()
-
-
-cdef Py_ssize_t _fixMovedNodeNames(_Document doc, xmlDoc* c_source_doc, xmlNode* c_element) except -1:
-    """Steps 1) to 3) of moveNodeToDocument().  Returns the number of nodes in the subtree
-    that refer to a proxy (or a deferred release).
+    Only counts proxies (hasProxy()), it does not look any up.
     """
     cdef xmlNode* c_start_node
     cdef xmlNode* c_node
-    cdef xmlDoc* c_doc = doc._c_doc
     cdef tree.xmlAttr* c_attr
     cdef _nscache c_ns_cache = [NULL, 0, 0]
     cdef xmlNs* c_del_ns_list = NULL
-    cdef Py_ssize_t proxy_count = 0
+    cdef size_t proxy_count = 0
 
     c_start_node = c_element
 
@@ -644,11 +612,69 @@ cdef Py_ssize_t _fixMovedNodeNames(_Document doc, xmlDoc* c_source_doc, xmlNode*
     if c_ns_cache.ns_map is not NULL:
         python.lxml_free(c_ns_cache.ns_map)
 
-    # 3) fix the names in the tree if we moved it from a different thread
-    if doc._c_doc.dict is not c_source_doc.dict:
-        fixThreadDictNames(c_start_node, c_source_doc.dict, doc._c_doc.dict)
-
     return proxy_count
+
+
+cdef int moveNodeToDocument(_Document doc, _Document source_doc, xmlDoc* c_source_doc,
+                            xmlNode* c_element) except -1:
+    """Update document-owned state after moving a node and its subtree.
+
+    Expects libxml2 doc pointers of node to be correct already, but fixes
+    _Document references.
+
+    1) Reconcile namespaces as _reconcileNamespaces() does.
+
+    2) Reassign the names of tags and attribute from the dict of the
+       target document *iff* it is different from the dict used in the
+       source subtree.
+
+    3) If the subtree comes from another Document ('source_doc'), set
+       the Document reference of its proxies to the new Document.
+
+    The caller must hold the write locks of both Documents, and a
+    reference to 'source_doc'.
+    """
+    cdef Py_ssize_t proxy_count
+    if not tree._isElementOrXInclude(c_element):
+        return 0
+
+    proxy_count = _fixMovedNodeNames(doc, c_source_doc, c_element)
+
+    if proxy_count and source_doc is not doc:
+        # The proxies (and pending releases) of the source document change under its
+        # proxy lock, and the target document's proxy lock protects the result.
+        _lockProxiesOf(doc, source_doc)
+        fixElementDocument(c_element, doc, source_doc, <size_t> proxy_count)
+        _unlockProxiesOf(doc, source_doc)
+    return 0
+
+
+cdef void _lockProxiesOf(_Document doc, _Document other_doc) noexcept:
+    # Lock two different documents in the same order as RWLock.lock_write_with().
+    if <void*> doc < <void*> other_doc:
+        other_doc.lock_proxies()
+        doc.lock_proxies()
+    else:
+        doc.lock_proxies()
+        other_doc.lock_proxies()
+
+
+cdef void _unlockProxiesOf(_Document doc, _Document other_doc) noexcept:
+    doc.unlock_proxies()
+    other_doc.unlock_proxies()
+
+
+cdef Py_ssize_t _fixMovedNodeNames(_Document doc, xmlDoc* c_source_doc, xmlNode* c_element) except -1:
+    """Steps 1) and 2) of moveNodeToDocument().  Returns the number of nodes in the subtree
+    that refer to a proxy (or a deferred release).
+    """
+    cdef size_t proxy_count = _reconcileNamespaces_locked(doc, c_element)
+
+    # 2) fix the names in the tree if we moved it from a different thread
+    if doc._c_doc.dict is not c_source_doc.dict:
+        fixThreadDictNames(c_element, c_source_doc.dict, doc._c_doc.dict)
+
+    return <Py_ssize_t> proxy_count
 
 
 cdef void _setTreeDoc(xmlNode* c_node, xmlDoc* c_doc) noexcept:
@@ -709,7 +735,7 @@ cdef int _fixCNs(_Document doc, xmlNode* c_start_node, xmlNode* c_node,
 
 cdef void fixElementDocument(xmlNode* c_element, _Document doc, _Document source_doc,
                              size_t proxy_count) noexcept:
-    """Step 4) of moveNodeToDocument(), under the proxy locks of both documents.
+    """Step 3) of moveNodeToDocument(), under the proxy locks of both documents.
 
     The proxies may be in their deallocation in other threads, which wait for the proxy
     lock of 'source_doc' in _releaseProxyNode().  So we must not take references to them.
