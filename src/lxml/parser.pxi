@@ -554,6 +554,7 @@ cdef int _resolve_doc_ref(
     cdef xmlparser.xmlParserInput* c_input
     cdef _FileReaderContext file_context
     cdef xmlerror.xmlParserErrors c_return_code = xmlerror.XML_ERR_OK
+    cdef const char* c_filename
 
     if doc_ref._type == PARSER_DATA_STRING:
         data_bytes = doc_ref._data_bytes
@@ -568,7 +569,8 @@ cdef int _resolve_doc_ref(
                 filename = None
 
         if tree.LIBXML_VERSION >= 21400:
-            c_filename = <char *>tree.xmlStrdup(_xcstr(filename)) if filename is not None else NULL
+            # The input stores a copy of the URL.
+            c_filename = _cstr(filename) if filename is not None else NULL
             c_input = xmlparser.xmlNewInputFromMemory(
                 c_filename, _xcstr(data_bytes), <size_t> len(data_bytes), 0)
         else:
@@ -718,12 +720,11 @@ cdef class _ParserContext(_ResolverContext):
     cdef int prepare(self, bint set_document_loader=True) except -1:
         cdef int result
         cdef unsigned long current_tid
-        if config.ENABLE_THREADING:
-            current_tid = python.PyThread_get_thread_ident() + 1  # allow 0 == no thread
-            if self._lock_owner_tid == current_tid:
-                raise RuntimeError("Parser is already used by this thread. Raising to prevent deadlock.")
-            self._lock.acquire()
-            self._lock_owner_tid = current_tid
+        current_tid = python.PyThread_get_thread_ident() + 1  # allow 0 == no thread
+        if self._lock_owner_tid == current_tid:
+            raise RuntimeError("Parser is already used by this thread. Raising to prevent deadlock.")
+        self._lock.acquire()
+        self._lock_owner_tid = current_tid
         self._error_log.clear()
         self._doc = None
         # Connect the lxml error log with libxml2's error handling. In the case of parsing
@@ -739,9 +740,8 @@ cdef class _ParserContext(_ResolverContext):
             try:
                 self._validator.connect(self._c_ctxt, self._error_log)
             except:
-                if config.ENABLE_THREADING:
-                    self._lock_owner_tid = 0
-                    self._lock.release()
+                self._lock_owner_tid = 0
+                self._lock.release()
                 raise
         return 0
 
@@ -756,9 +756,8 @@ cdef class _ParserContext(_ResolverContext):
             self._doc = None
             self._c_ctxt.sax.serror = NULL
         finally:
-            if config.ENABLE_THREADING:
-                self._lock_owner_tid = 0
-                self._lock.release()
+            self._lock_owner_tid = 0
+            self._lock.release()
         return 0
 
     cdef object _handleParseResult(self, _BaseParser parser,
@@ -1467,6 +1466,7 @@ cdef tree.xmlEntity* _getInternalEntityOnly(void* ctxt, const_xmlChar* name) noe
         err_func(err_context, &c_error)
 
     c_ctxt.wellFormed = 0
+    c_ctxt.disableSAX = 1
     # The entity was looked up and does not need to be freed.
     return NULL
 
@@ -1530,6 +1530,14 @@ cdef int _detectBOMEncoding(const char* c_text, int c_len, const char** c_encodi
     if c_encoding is not NULL:
         c_encoding[0] = c_enc
     return offset
+
+
+cdef void _abortParser(xmlparser.xmlParserCtxt* c_ctxt) noexcept nogil:
+    if c_ctxt.errNo == xmlerror.XML_ERR_OK:
+        c_ctxt.errNo = xmlerror.XML_ERR_INTERNAL_ERROR
+    # stop parsing immediately
+    xmlparser.xmlStopParser(c_ctxt)
+    c_ctxt.instate = xmlparser.XML_PARSER_EOF
 
 
 ############################################################
@@ -1707,8 +1715,8 @@ cdef class _FeedParser(_BaseParser):
         else:
             xmlparser.xmlParseChunk(pctxt, NULL, 0, 1)
 
-        if (pctxt.recovery and not xmlparser.xmlCtxtIsStopped(pctxt) and
-                isinstance(context, _SaxParserContext)):
+        #if (pctxt.recovery and not xmlparser.xmlCtxtIsStopped(pctxt) and isinstance(context, _SaxParserContext)):
+        if isinstance(context, _SaxParserContext):
             # apply any left-over 'end' events
             (<_SaxParserContext>context).flushEvents()
 

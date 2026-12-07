@@ -497,7 +497,7 @@ cdef class _ExceptionContext:
 
 
 # type of a function that steps from node to node
-ctypedef public xmlNode* (*_node_to_node_function)(xmlNode*)
+ctypedef public xmlNode* (*_node_to_node_function)(xmlNode*) noexcept nogil
 
 
 ################################################################################
@@ -1360,7 +1360,11 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
 
         Removes a matching subelement. Unlike the find methods, this
         method compares elements based on identity, not on tag value
-        or contents.
+        or contents. This ElementTree-compatible method detaches the element
+        with its tail still attached to it. For practical editing of
+        document-style (mixed-content) trees, lxml provides the extension
+        ``element.drop_tree()``, which removes the element and joins its tail
+        into the surrounding text in the parent tree.
         """
         cdef xmlNode* c_node
         cdef xmlNode* c_next
@@ -1913,6 +1917,64 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         finally:
             doc.unlock_read()
 
+    def drop_tree(self):
+        """drop_tree(self)
+
+        Removes this element and its children, joining its tail text with
+        the surrounding text in the parent tree. Unlike the standard
+        ElementTree-compatible ``parent.remove(element)``, which leaves the
+        tail attached to the detached element, this lxml-specific extension
+        exists as a practical convenience for editing document-style
+        (mixed-content) trees while preserving their text flow.
+        """
+        cdef xmlNode* c_node
+        cdef xmlNode* c_parent
+        _assertValidNode(self)
+
+        doc = self._doc
+        doc.lock_write()
+        try:
+            c_node = self._c_node
+            c_parent = c_node.parent
+            if c_parent is NULL or not _isElement(c_parent):
+                raise ValueError("Cannot drop the root element.")
+            _dropNode(c_node)
+            _reconcileNamespaces(doc, c_node)
+        finally:
+            doc.unlock_write()
+
+    def drop_tag(self):
+        """drop_tag(self)
+
+        Removes this element's tag while keeping its text, children and
+        tail text in the tree.
+
+        Example::
+
+            >>> h = XML('<div>Hello <b>World!</b></div>')
+            >>> h.find('.//b').drop_tag()
+            >>> print(tostring(h, encoding='unicode'))
+            <div>Hello World!</div>
+        """
+        cdef xmlNode* c_node
+        cdef xmlNode* c_parent
+        _assertValidNode(self)
+
+        doc = self._doc
+        doc.lock_write()
+        try:
+            c_node = self._c_node
+            c_parent = c_node.parent
+            if c_parent is NULL or not _isElement(c_parent):
+                raise ValueError("Cannot drop the root element.")
+
+            if c_node.type == tree.XML_ELEMENT_NODE:
+                _dropTag(doc, c_node)
+            else:
+                _dropNode(c_node)
+        finally:
+            doc.unlock_write()
+
     def getnext(self):
         """getnext(self)
 
@@ -2341,7 +2403,7 @@ cdef class _ProcessingInstruction(__ContentOnlyElement):
 
         def __set__(self, value):
             _assertValidNode(self)
-            value = _utf8(value)
+            value = _as_pi_target(value)
             c_text = _xcstr(value)
             doc = self._doc
             doc.lock_write()
@@ -2407,9 +2469,7 @@ cdef class _Entity(__ContentOnlyElement):
 
         def __set__(self, value):
             _assertValidNode(self)
-            value_utf = _utf8(value)
-            if b'&' in value_utf or b';' in value_utf:
-                raise ValueError, f"Invalid entity name '{value}'"
+            value_utf = _as_entity_name(value)
             doc = self._doc
             doc.lock_write()
             tree.xmlNodeSetName(self._c_node, _xcstr(value_utf))
@@ -3627,12 +3687,7 @@ def ProcessingInstruction(target, text=None):
     ProcessingInstruction element factory. This factory function creates a
     special element that will be serialized as an XML processing instruction.
     """
-    target = _utf8(target)
-    if not _xmlTagNameIsValid(target):
-        raise _buildXmlTagInvalidError(target)
-    if target.lower() == b'xml':
-        raise ValueError, f"Invalid PI name '{target}'"
-
+    target = _as_pi_target(target)
     text = _as_pi_text(text)
 
     c_doc = _newXMLDoc()
@@ -3644,6 +3699,15 @@ def ProcessingInstruction(target, text=None):
     return _elementFactory(doc, c_node)
 
 PI = ProcessingInstruction
+
+
+cdef bytes _as_pi_target(target):
+    target = _utf8(target)
+    if not _xmlTagNameIsValid(target):
+        raise _buildXmlTagInvalidError(target)
+    if target.lower() == b'xml':
+        raise ValueError, f"Invalid PI name '{target}'"
+    return target
 
 
 cdef bytes _as_pi_text(str utext):
@@ -3696,6 +3760,18 @@ def Entity(name):
     declared in the document.  A document that uses entity references
     requires a DTD to define the entities.
     """
+    name_utf = _as_entity_name(name)
+
+    c_doc = _newXMLDoc()
+    doc = _documentFactory(c_doc, None)
+    doc.initDict()
+
+    c_node = _createEntity(c_doc, _xcstr(name_utf))
+    tree.xmlAddChild(<xmlNode*>c_doc, c_node)
+    return _elementFactory(doc, c_node)
+
+
+cdef bytes _as_entity_name(name):
     name_utf = _utf8(name)
     c_name = _xcstr(name_utf)
     if c_name[0] == c'#':
@@ -3703,14 +3779,7 @@ def Entity(name):
             raise ValueError, f"Invalid character reference: '{name}'"
     elif not _xmlNameIsValid(c_name):
         raise ValueError, f"Invalid entity reference: '{name}'"
-
-    c_doc = _newXMLDoc()
-    doc = _documentFactory(c_doc, None)
-    doc.initDict()
-
-    c_node = _createEntity(c_doc, c_name)
-    tree.xmlAddChild(<xmlNode*>c_doc, c_node)
-    return _elementFactory(doc, c_node)
+    return name_utf
 
 
 def SubElement(_Element _parent not None, _tag,

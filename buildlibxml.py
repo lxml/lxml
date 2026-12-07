@@ -3,15 +3,17 @@ import json
 import os
 import platform
 import re
+import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from contextlib import closing
 from ftplib import FTP
 from pathlib import Path
 
 import urllib.error
-from urllib.parse import urljoin, quote as urlquote, unquote, urlparse
+from urllib.parse import urljoin, unquote, urlparse
 from urllib.request import urlretrieve, urlopen, Request
 
 multi_make_options = []
@@ -19,9 +21,9 @@ try:
     import multiprocessing
     cpus = multiprocessing.cpu_count()
     if cpus > 1:
-        if cpus > 5:
-            cpus = 5
-        multi_make_options = ['-j%d' % (cpus+1)]
+        if cpus > 6:
+            cpus = 6
+        multi_make_options = [f'-j{cpus:d}']
 except Exception:
     pass
 
@@ -30,109 +32,53 @@ except Exception:
 sys_platform = sys.platform
 
 
-# use pre-built libraries on Windows
+# use vcpkg libraries on Windows
+def build_libxml2xslt_via_vcpkg(download_dir, static_include_dirs, static_library_dirs, arch=None, download_only=False):
+    from shutil import which
+    if which("vcpkg") is None:
+        raise Exception(
+          'Building libxml on Windows needs vcpkg, please make sure that '
+          'vcpkg is available via PATH environment variable.'
+        )
 
-def read_file_digest(file):
-    buffer = bytearray(2**18)
-    view = memoryview(buffer)
-
-    from hashlib import sha256
-    filehash = sha256()
-    with open(file, 'rb') as f:
-        while True:
-            size = f.readinto(buffer)
-            if not size:
-                break
-            filehash.update(view[:size])
-
-    return 'sha256:' + filehash.hexdigest()
-
-
-def download_and_extract_windows_binaries(destdir, arch=None):
     # Check for native ARM64 build or the environment variable that is set by
     # Visual Studio for cross-compilation (same variable as setuptools uses)
     if platform.machine() == 'ARM64' or os.getenv('VSCMD_ARG_TGT_ARCH') == 'arm64':
-        arch = "win-arm64"
+        vcpkg_arch = 'arm64'
     elif arch == 'win32' or (arch != 'win64' and sys.maxsize <= 2**32):
-        arch = "win32"
+        vcpkg_arch = 'x86'
     else:
-        arch = "win64"
+        vcpkg_arch = 'x64'
 
-    def build_libzip_name(libname, version):
-        return f"{libname}-{version}.{arch}.zip"
+    triplet = f'{vcpkg_arch}-windows-static-md'
+    install_root = Path('build/vcpkg_installed')
+    # vcpkg hands the downloads directory on, as given, to the vcpkg processes that its build
+    # scripts start (e.g. to fetch ninja), and these run in the vcpkg root directory.
+    downloads_root = Path(download_dir).absolute()
+    command = ['vcpkg', 'install', f'--downloads-root={downloads_root}', f'--triplet={triplet}', f'--x-install-root={install_root}']
+    if download_only:
+        command += ["--only-downloads"]
 
-    def read_latest_release():
-        url = "https://api.github.com/repos/lxml/libxml2-win-binaries/releases?per_page=5"
-        releases, _ = read_url(
-            url,
-            accept="application/vnd.github+json",
-            as_json=True,
-            github_api_token=os.environ.get("GITHUB_API_TOKEN"),
-        )
+    # vcpkg downloads its tools (cmake, ninja) from GitHub releases. GitHub sometimes answers
+    # with the non-standard HTTP status 618 (expired temporary download link), which vcpkg does not
+    # retry. A new attempt gets a fresh redirect link.
+    for retry_after_seconds in (10, 30, 60, None):
+        try:
+            subprocess.run(command, check=True)
+        except subprocess.CalledProcessError as exc:
+            if retry_after_seconds is None:
+                raise
+            print(f"vcpkg failed with exit status {exc.returncode}, retrying in {retry_after_seconds} seconds…")
+            time.sleep(retry_after_seconds)
+        else:
+            break
 
-        max_release = {'tag_name': ''}
-        for release in releases:
-            if max_release['tag_name'] < release.get('tag_name', ''):
-                max_release = release
+    installed_path = Path('build/vcpkg_installed') / triplet
+    include = installed_path / 'include'
+    lib = installed_path / 'lib'
 
-        return max_release
-
-    def find_local_lib(libname, version):
-        if not version:
-            return None
-        libfn = build_libzip_name(libname, version)
-        destfile = os.path.join(destdir, libfn)
-        return libfn if os.path.exists(destfile) else None
-
-    if not os.path.exists(destdir):
-        os.makedirs(destdir)
-
-    libs = {}
-    for libname in ['libxml2', 'libxslt', 'zlib', 'iconv']:
-        version = os.environ.get('LIBICONV_VERSION' if libname == 'iconv' else f"{libname.upper()}_VERSION")
-        libfn = find_local_lib(libname, version)
-        if libfn:
-            print(f'Using local copy of  "{libfn}"')
-        libs[libname] = libfn
-
-    if None in libs.values():
-        # Need to gather version and download URL from winlibs release.
-        latest_release = read_latest_release()
-        arch_part = f'.{arch}.'
-        asset_files = {
-            asset['name']: (asset['size'], asset['digest'])
-            for asset in latest_release.get('assets', ())
-            if arch_part in asset['name']
-        }
-        release_tag = latest_release['tag_name']
-        download_url = f"https://github.com/lxml/libxml2-win-binaries/releases/download/{urlquote(release_tag)}/"
-
-        lib_file_names = list(asset_files)
-        for libname, libfn in libs.items():
-            if libfn:
-                continue
-            version = find_max_version(libname, lib_file_names)
-            libfn = find_local_lib(libname, version)
-            if libfn:
-                libs[libname] = libfn
-                srcfile = urljoin(download_url, libfn)
-                print(f'Using local copy of  "{srcfile}"')
-                continue
-
-            # Need to download lib.
-            libfn = build_libzip_name(libname, version)
-            srcfile = urljoin(download_url, libfn)
-            destfile = os.path.join(destdir, libfn)
-
-            print(f'Retrieving "{srcfile}" to "{destfile}"')
-            urlretrieve(srcfile, destfile)
-            libs[libname] = libfn
-
-    lib_dirs = {
-        libname: unpack_zipfile(os.path.join(destdir, libfn), destdir)
-        for libname, libfn in libs.items()
-    }
-    return lib_dirs
+    static_include_dirs += [str(include), str(include / 'libxml2')]
+    static_library_dirs += [str(lib)]
 
 
 def find_top_dir_of_zipfile(zipfile):
@@ -164,18 +110,6 @@ def unpack_zipfile(zipfn, destdir):
 
     assert os.path.exists(extracted_dir), 'missing: %s' % extracted_dir
     return extracted_dir
-
-
-def get_prebuilt_libxml2xslt(download_dir, static_include_dirs, static_library_dirs, arch=None):
-    assert sys_platform.startswith('win')
-    libs = download_and_extract_windows_binaries(download_dir, arch=arch)
-    for libname, path in libs.items():
-        i = os.path.join(path, 'include')
-        l = os.path.join(path, 'lib')
-        assert os.path.exists(i), 'does not exist: %s' % i
-        assert os.path.exists(l), 'does not exist: %s' % l
-        static_include_dirs.append(i)
-        static_library_dirs.append(l)
 
 
 ## Routines to download and build libxml2/xslt from sources:
@@ -307,6 +241,7 @@ ARCHIVE_HASHES = {
     # Prefix hash with e.g. "sha512:" for alternative algorithms.
     filename: digest
     for line in """
+    98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821  libxml2-2.15.4.tar.xz
     c8b9bc81f8b590c33af8cc6c336dbff2f53409973588a351c95f1c621b13d09d  libxml2-2.15.2.tar.xz
     7ce458a0affeb83f0b55f1f4f9e0e55735dbfc1a9de124ee86fb4a66b597203a  libxml2-2.14.6.tar.xz
 
@@ -316,6 +251,7 @@ ARCHIVE_HASHES = {
     88dd96a8c0464eca144fc791ae60cd31cd8ee78321e67397e25fc095c4a19aa6  libiconv-1.19.tar.gz
     3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8  libiconv-1.18.tar.gz
 
+    02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584  zlib-1.4.tar.gz
     bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16  zlib-1.3.2.tar.gz
     """.strip().splitlines()
     if len(line) > 64
@@ -333,6 +269,9 @@ def download_libxml2(dest_dir, version=None):
         # Temporarily using the latest master (2.9.12+) until there is a release that supports lxml again.
         from_location = "https://gitlab.gnome.org/GNOME/libxml2/-/archive/dea91c97debeac7c1aaf9c19f79029809e23a353/"
         version = "dea91c97debeac7c1aaf9c19f79029809e23a353"
+    elif version and (existing_file := find_existing_download(dest_dir, 'libxml2', filename % version)):
+        # Already downloaded, no need to look up the download directory online.
+        return existing_file
     else:
         from_location = http_find_latest_version_directory(LIBXML2_LOCATION, version=version)
 
@@ -345,6 +284,9 @@ def download_libxslt(dest_dir, version=None):
     #version_re = re.compile(r'LATEST_LIBXSLT_IS_([0-9.]+[0-9](?:-[abrc0-9]+)?)')
     version_re = re.compile(r'libxslt-([0-9.]+[0-9])[.]tar[.]xz')
     filename = 'libxslt-%s.tar.xz'
+    if version and (existing_file := find_existing_download(dest_dir, 'libxslt', filename % version)):
+        # Already downloaded, no need to look up the download directory online.
+        return existing_file
     from_location = http_find_latest_version_directory(LIBXSLT_LOCATION, version=version)
     return download_library(dest_dir, from_location, 'libxslt',
                             version_re, filename, version=version)
@@ -405,6 +347,15 @@ def file_exists(file_path: Path, size=None, digest=None):
     return True
 
 
+def find_existing_download(dest_dir, name, filename):
+    dest_filepath = Path(dest_dir) / filename
+    if not file_exists(dest_filepath, digest=ARCHIVE_HASHES.get(filename)):
+        return None
+    print(f'Using existing {name} downloaded into {dest_filepath} '
+          '(delete this file if you want to re-download the package)')
+    return dest_filepath
+
+
 def download_library(dest_dir, location, name, version_re, filename, version=None):
     if version is None:
         try:
@@ -432,13 +383,12 @@ def download_library(dest_dir, location, name, version_re, filename, version=Non
     if version:
         filename = filename % version
 
+    existing_file = find_existing_download(dest_dir, name, filename)
+    if existing_file:
+        return existing_file
+
     full_url = urljoin(location, filename)
     dest_filepath = Path(dest_dir) / filename
-    if file_exists(dest_filepath, digest=ARCHIVE_HASHES.get(filename)):
-        print(f'Using existing {name} downloaded into {dest_filepath} '
-              '(delete this file if you want to re-download the package)')
-        return dest_filepath
-
     print('Downloading %s into %s from %s' % (name, dest_filepath, full_url))
     for retry_after_seconds in (2, 5, 10, None):
         try:
@@ -455,6 +405,13 @@ def download_library(dest_dir, location, name, version_re, filename, version=Non
                 return dest_filepath
 
     if not file_exists(dest_filepath, digest=ARCHIVE_HASHES.get(filename)):
+        try:
+            # Provide debug information if downloading retrieves something else (e.g. an HTML error page).
+            if dest_filepath.exists():
+                with dest_filepath.open(mode='rb') as f:
+                    print(f"Downloaded incorrect file {filename}: size {dest_filepath.stat().st_size}, first bytes: {f.read(20)!r}")
+        except OSError:
+            pass
         raise RuntimeError(f"File download of {filename} failed to write the correct file.")
 
     return dest_filepath
@@ -609,6 +566,7 @@ def download_libs(
 
 
 LIBRARY_PATCHES = {
+    "libxml2-2.14.6": "libxml2-2.14.6-backport1.patch",
     "libxslt-1.1.43": "libxslt-1.1.43-backport1.patch",
 }
 
@@ -756,8 +714,13 @@ def main(with_zlib=True, download_only=False, platform=None):
         arch = platform
 
     if platform.startswith('win'):
-        return get_prebuilt_libxml2xslt(
-            download_dir, static_include_dirs, static_library_dirs, arch=arch)
+        return build_libxml2xslt_via_vcpkg(
+            download_dir,
+            static_include_dirs,
+            static_library_dirs,
+            arch=arch,
+            download_only=download_only
+        )
 
     get_env = os.environ.get
     zlib_version = get_env('ZLIB_VERSION')

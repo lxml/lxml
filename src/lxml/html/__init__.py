@@ -44,6 +44,8 @@ import re
 
 from collections.abc import MutableMapping, MutableSet
 from functools import partial
+from itertools import groupby
+from operator import itemgetter
 from urllib.parse import urljoin
 
 from .. import etree
@@ -71,13 +73,21 @@ _forms_xpath = etree.XPath("descendant-or-self::form|descendant-or-self::x:form"
 _class_xpath = etree.XPath("descendant-or-self::*[@class and contains(concat(' ', normalize-space(@class), ' '), concat(' ', $class_name, ' '))]")
 _id_xpath = etree.XPath("descendant-or-self::*[@id=$id]")
 _collect_string_content = etree.XPath("string()", smart_strings=False)
-_iter_css_urls = re.compile(r'url\(('+'["][^"]*["]|'+"['][^']*[']|"+r'[^)]*)\)', re.I).finditer
+_find_css_urls = re.compile(r'url\(('+'["][^"]*["]|'+"['][^']*[']|"+r'[^)]*)\)', re.I).finditer
 _iter_css_imports = re.compile(r'@import "(.*?)"').finditer
 _label_xpath = etree.XPath("//label[@for=$id]|//x:label[@for=$id]",
                            namespaces={'x':XHTML_NAMESPACE})
 _archive_re = re.compile(r'[^ ]+')
+# The lookbehind only allows the leftmost possible match start (string start, ';' or '=')
+# and re.S lets the URL extend to the end, so that the search cannot take quadratic time.
 _parse_meta_refresh_url = re.compile(
-    r'[^;=]*;\s*(?:url\s*=\s*)?(?P<url>.*)$', re.I).search
+    r'(?<![^;=])[^;=]*;\s*(?:url\s*=\s*)?(?P<url>.*)$', re.I | re.S).search
+
+
+def _iter_css_urls(text):
+    # Every match ends with ')'.  Stop the search at the last one to avoid
+    # rescanning the rest of the text for each unterminated "url(" (quadratic time).
+    return _find_css_urls(text, 0, text.rfind(')') + 1)
 
 
 def _unquote_match(s, pos):
@@ -309,54 +319,6 @@ class HtmlMixin:
         label = self.label
         if label is not None:
             del label.attrib['for']
-
-    def drop_tree(self):
-        """
-        Removes this element from the tree, including its children and
-        text.  The tail text is joined to the previous element or
-        parent.
-        """
-        parent = self.getparent()
-        assert parent is not None
-        if self.tail:
-            previous = self.getprevious()
-            if previous is None:
-                parent.text = (parent.text or '') + self.tail
-            else:
-                previous.tail = (previous.tail or '') + self.tail
-        parent.remove(self)
-
-    def drop_tag(self):
-        """
-        Remove the tag, but not its children or text.  The children and text
-        are merged into the parent.
-
-        Example::
-
-            >>> h = fragment_fromstring('<div>Hello <b>World!</b></div>')
-            >>> h.find('.//b').drop_tag()
-            >>> print(tostring(h, encoding='unicode'))
-            <div>Hello World!</div>
-        """
-        parent = self.getparent()
-        assert parent is not None
-        previous = self.getprevious()
-        if self.text and isinstance(self.tag, str):
-            # not a Comment, etc.
-            if previous is None:
-                parent.text = (parent.text or '') + self.text
-            else:
-                previous.tail = (previous.tail or '') + self.text
-        if self.tail:
-            if len(self):
-                last = self[-1]
-                last.tail = (last.tail or '') + self.tail
-            elif previous is None:
-                parent.text = (parent.text or '') + self.tail
-            else:
-                previous.tail = (previous.tail or '') + self.tail
-        index = parent.index(self)
-        parent[index:index+1] = self[:]
 
     def find_rel_links(self, rel):
         """
@@ -598,28 +560,52 @@ class HtmlMixin:
         elif resolve_base_href:
             self.resolve_base_href()
 
-        for el, attrib, link, pos in self.iterlinks():
-            new_link = link_repl_func(link.strip())
-            if new_link == link:
-                continue
-            if new_link is None:
-                # Remove the attribute or element content
-                if attrib is None:
-                    el.text = ''
-                else:
-                    del el.attrib[attrib]
-                continue
-
-            if attrib is None:
-                new = el.text[:pos] + new_link + el.text[pos+len(link):]
-                el.text = new
+        for (el, attr_name), links in groupby(self.iterlinks(), key=itemgetter(0, 1)):
+            if attr_name is None or attr_name == 'style':
+                # <style> text and "style" attribute: the links of one value
+                # are reported last to first.  Rebuild the value once,
+                # instead of once per link.
+                value = el.text if attr_name is None else el.get(attr_name)
+                unprocessed_end = len(value)
+                chunks = []  # replacements and the text following them, reversed
+                removed = False
+                for _, _, link, pos in links:
+                    new_link = link_repl_func(link.strip())
+                    if new_link == link:
+                        continue
+                    if new_link is None:
+                        # Remove the attribute or element content
+                        removed = True
+                        if attr_name is None:
+                            el.text = ''
+                        else:
+                            del el.attrib[attr_name]
+                        break
+                    chunks.append(value[pos+len(link):unprocessed_end])
+                    chunks.append(new_link)
+                    unprocessed_end = pos
+                if chunks and not removed:
+                    new = value[:unprocessed_end] + ''.join(reversed(chunks))
+                    if attr_name is None:
+                        el.text = new
+                    else:
+                        el.set(attr_name, new)
             else:
-                cur = el.get(attrib)
-                if not pos and len(cur) == len(link):
-                    new = new_link  # most common case
-                else:
-                    new = cur[:pos] + new_link + cur[pos+len(link):]
-                el.set(attrib, new)
+                for _, _, link, pos in links:
+                    new_link = link_repl_func(link.strip())
+                    if new_link == link:
+                        continue
+                    if new_link is None:
+                        # Remove the attribute
+                        del el.attrib[attr_name]
+                        continue
+
+                    cur = el.get(attr_name)
+                    if not pos and len(cur) == len(link):
+                        new = new_link  # complete replacement, most common case
+                    else:
+                        new = cur[:pos] + new_link + cur[pos+len(link):]
+                    el.set(attr_name, new)
 
 
 class _MethodFunc:
