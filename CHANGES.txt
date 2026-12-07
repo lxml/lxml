@@ -116,8 +116,6 @@ Other changes
   set or removed in the tree before serialising instead.
   Patch by Nayana-Naik73.
 
-* Binary wheels use libxml2 2.15.4, libxslt 1.1.45, libiconv 1.19 and zlib 1.4, also on Windows.
-
 * GH#539: The Build on Windows now uses vcpkg.
   Patch by Kagami Sascha Rosylight.
 
