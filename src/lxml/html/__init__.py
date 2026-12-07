@@ -974,6 +974,39 @@ def _element_name(el):
 # form handling
 ################################################################################
 
+def _option_value(option):
+    """The value an ``<option>`` contributes to a form submission."""
+    value = option.get('value')
+    if value is None:
+        value = (option.text or '').strip()
+    return value
+
+
+def _single_select_successful_option(select):
+    """
+    The option a single ``<select>`` submits, or None.
+
+    This follows ``SelectElement.value``: the last option with a
+    ``selected`` attribute, otherwise the first option that is not
+    disabled. A disabled option is not successful, so an explicitly
+    selected disabled option contributes nothing.
+    """
+    options = _options_xpath(select)
+    selected = None
+    for option in reversed(options):
+        if option.get('selected') is not None:
+            selected = option
+            break
+    if selected is None:
+        for option in options:
+            if option.get('disabled') is None:
+                return option
+        return None
+    if selected.get('disabled') is not None:
+        return None
+    return selected
+
+
 class FormElement(HtmlElement):
     """
     Represents a <form> element.
@@ -1037,12 +1070,16 @@ class FormElement(HtmlElement):
             if tag == 'textarea':
                 results.append((name, el.value))
             elif tag == 'select':
-                value = el.value
+                # A selected disabled option is not a successful control.
                 if el.multiple:
-                    for v in value:
-                        results.append((name, v))
-                elif value is not None:
-                    results.append((name, el.value))
+                    for option in _options_xpath(el):
+                        if (option.get('selected') is not None and
+                                option.get('disabled') is None):
+                            results.append((name, _option_value(option)))
+                else:
+                    option = _single_select_successful_option(el)
+                    if option is not None:
+                        results.append((name, _option_value(option)))
             else:
                 assert tag == 'input', (
                     "Unexpected tag: %r" % el)
@@ -1213,7 +1250,8 @@ class InputGetter:
         if not fields:
             raise KeyError("No input element with the name %r" % name)
 
-        input_type = fields[0].get('type')
+        # HTML enumerates type case-insensitively, as InputElement.type does.
+        input_type = (fields[0].get('type') or '').lower()
         if input_type == 'radio' and len(fields) > 1:
             group = RadioGroup(fields)
             group.name = name
@@ -1748,11 +1786,13 @@ class LabelElement(HtmlElement):
         """
         Get/set the element this label points to.  Return None if it
         can't be found.
+
+        Deleting this attribute removes the label's ``for`` attribute.
         """
         id = self.get('for')
         if not id:
             return None
-        return self.body.get_element_by_id(id)
+        return self.body.get_element_by_id(id, None)
 
     @for_element.setter
     def for_element(self, other):
@@ -1765,8 +1805,8 @@ class LabelElement(HtmlElement):
     @for_element.deleter
     def for_element(self):
         attrib = self.attrib
-        if 'id' in attrib:
-            del attrib['id']
+        if 'for' in attrib:
+            del attrib['for']
 
 
 HtmlElementClassLookup._default_element_classes['label'] = LabelElement
