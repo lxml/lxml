@@ -45,7 +45,7 @@ Bugs fixed
 * GH#565: The ElementPath rewrite in 7.0a1 mishandled indices in paths.
   Patch by Patrick Hintermayer.
 
-* Discarding an XML or HTML feed parser (``parser.feed()``) without calling ``.close()`` leaked
+* GH#643: Discarding an XML or HTML feed parser (``parser.feed()``) without calling ``.close()`` leaked
   the partially parsed document.  Exceptions raised by a parser target during ``.feed()``
   also leaked a document.
 
