@@ -12,7 +12,6 @@ unset GITHUB_API_TOKEN  # remove from env
 # Set up compilers
 if [ -z "${OS_NAME##ubuntu*}" ]; then
   echo "Installing requirements [apt]"
-  sudo apt-add-repository -y "ppa:ubuntu-toolchain-r/test"
   sudo apt-get update -y -q
   sudo apt-get install -y -q ccache gcc-$GCC_VERSION || exit 1
   if [ -n "${STATIC_DEPS##true}" ]; then
