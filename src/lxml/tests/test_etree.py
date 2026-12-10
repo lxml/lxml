@@ -420,6 +420,127 @@ class ETreeOnlyTestCase(HelperTestCase):
         self.assertEqual(b'<test><a><b></b></a><x><a><b></b></a></x></test>',
                           self._writeElement(root))
 
+    def test_drop_tree_joins_tail_and_preserves_parent_text(self):
+        root = self.etree.XML(
+            '<para>The result<note>Needs verification</note> is significant.</para>')
+        note = root[0]
+
+        note.drop_tree()
+
+        self.assertEqual(root.text, 'The result is significant.')
+        self.assertEqual(len(root), 0)
+        self.assertEqual(
+            self.etree.tostring(root, encoding='unicode'),
+            '<para>The result is significant.</para>')
+
+        root = self.etree.XML('<para>The result<note/> is significant.</para>')
+        note = root[0]
+        root.remove(note)
+        self.assertEqual(root.text, 'The result')
+        self.assertEqual(note.tail, ' is significant.')
+
+        root = self.etree.XML('<p>a<note/>b</p>')
+        root[0].tail = self.etree.CDATA('c')
+        root[0].drop_tree()
+        self.assertEqual(root.text, 'ac')
+        self.assertEqual(root.xpath('text()'), ['ac'])
+
+    def test_drop_tag_keeps_children_and_joins_text(self):
+        root = self.etree.XML('<p>Before<b>Inside<i/>after</b> outside</p>')
+        bold = root[0]
+
+        bold.drop_tag()
+
+        self.assertEqual(root.text, 'BeforeInside')
+        self.assertEqual(len(root), 1)
+        self.assertEqual(root[0].tag, 'i')
+        self.assertEqual(root[0].tail, 'after outside')
+        self.assertEqual(
+            self.etree.tostring(root, encoding='unicode'),
+            '<p>BeforeInside<i/>after outside</p>')
+
+    def test_drop_tag_merges_adjacent_text_and_cdata(self):
+        root = self.etree.XML(
+            '<p>before<drop>inside<![CDATA[<&>]]><i/>after</drop>outside</p>',
+            self.etree.XMLParser(strip_cdata=False))
+        dropped = root[0]
+
+        dropped.drop_tag()
+
+        self.assertEqual(root.xpath('text()'), ['beforeinside<&>', 'afteroutside'])
+        self.assertEqual(
+            self.etree.tostring(root),
+            b'<p>beforeinside&lt;&amp;&gt;<i/>afteroutside</p>')
+        self.assertEqual(dropped.tail, 'outside')
+
+    def test_drop_tag_preserves_preceding_namespace_declarations(self):
+        root = self.etree.XML(
+            '<r xmlns:p="urn:p"><prior xmlns:p="urn:p"/>'
+            '<drop xmlns:q="urn:q"><q:child/></drop></r>')
+
+        root[1].drop_tag()
+
+        self.assertEqual(
+            self.etree.tostring(root),
+            b'<r xmlns:p="urn:p"><prior xmlns:p="urn:p"/>'
+            b'<q:child xmlns:q="urn:q"/></r>')
+
+    def test_drop_methods_preserve_empty_cdata(self):
+        for method in ('drop_tag', 'drop_tree'):
+            for xml, text, expected in (
+                    ('<r><drop/><![CDATA[]]></r>', None, b'<r/>'),
+                    ('<r><drop><![CDATA[]]></drop></r>', None, b'<r/>'),
+                    ('<r><![CDATA[]]><drop/>tail</r>', 'tail', b'<r>tail</r>')):
+                with self.subTest(method=method, xml=xml):
+                    root = self.etree.XML(
+                        xml, self.etree.XMLParser(strip_cdata=False))
+
+                    getattr(root[0], method)()
+
+                    self.assertEqual(root.text, text)
+                    self.assertEqual(self.etree.tostring(root), expected)
+
+    def test_drop_tag_without_local_namespaces_preserves_child_prefix(self):
+        root = self.etree.XML(
+            '<r xmlns:p="urn:p"><drop><q:child xmlns:q="urn:p"/></drop></r>')
+
+        root[0].drop_tag()
+
+        self.assertEqual(
+            self.etree.tostring(root),
+            b'<r xmlns:p="urn:p"><q:child xmlns:q="urn:p"/></r>')
+
+    def test_drop_tag_preserves_child_chain_and_namespace_lifetime(self):
+        root = self.etree.XML(
+            '<!DOCTYPE r [<!ENTITY x "X">]>'
+            '<r>A<drop xmlns:q="urn:q">before&x;<![CDATA[mid]]>'
+            '<!--c--><?pi v?><q:i q:a="v"/>after</drop>Z</r>',
+            self.etree.XMLParser(resolve_entities=False, strip_cdata=False))
+        dropped = root[0]
+        entity, comment, pi, child = list(dropped)
+
+        dropped.drop_tag()
+
+        self.assertEqual(list(root), [entity, comment, pi, child])
+        self.assertTrue(all(node.getparent() is root for node in root))
+        self.assertEqual(
+            self.etree.tostring(root),
+            b'<r>Abefore&x;<![CDATA[mid]]><!--c--><?pi v?>'
+            b'<q:i xmlns:q="urn:q" q:a="v"/>afterZ</r>')
+        self.assertIsNone(dropped.text)
+        self.assertEqual(len(dropped), 0)
+        del dropped, root, entity, comment, pi
+        gc.collect()
+
+        target = self.etree.Element('target')
+        target.append(child)
+        gc.collect()
+        self.assertEqual(child.tag, '{urn:q}i')
+        self.assertEqual(child.get('{urn:q}a'), 'v')
+        self.assertEqual(
+            self.etree.tostring(target),
+            b'<target><q:i xmlns:q="urn:q" q:a="v"/>afterZ</target>')
+
     def test_strip_elements_ns(self):
         XML = self.etree.XML
         xml = b'<test>TEST<n:a xmlns:n="urn:a">A<b>B<c xmlns="urn:c"/>C</b>BT</n:a>AT<x>X<a>A<b xmlns="urn:a"/>BT<c xmlns="urn:x"/>CT</a>AT</x>XT</test>'
@@ -1666,6 +1787,46 @@ class ETreeOnlyTestCase(HelperTestCase):
              ],
             events)
 
+    def test_iterwalk_skip_after_event_batch(self):
+        iterwalk = self.etree.iterwalk
+        root = self.etree.XML(b'<a><b><c/></b><!--x--><d><e/></d></a>')
+
+        iterator = iterwalk(root, events=('start', 'end', 'comment'))
+        events = []
+        for event, elem in iterator:
+            events.append((event, elem.text if event == 'comment' else elem.tag))
+            if event != 'start' or elem.tag == 'd':
+                # Only the request right after the 'start' event of 'd' has an effect.
+                iterator.skip_subtree()
+
+        self.assertEqual(
+            [('start', 'a'), ('start', 'b'), ('start', 'c'), ('end', 'c'), ('end', 'b'),
+             ('comment', 'x'), ('start', 'd'), ('end', 'd'), ('end', 'a')],
+            events)
+
+    def test_iterwalk_deep_tree(self):
+        iterwalk = self.etree.iterwalk
+        root = element = self.etree.Element('e0')
+        for i in range(1, 100):
+            element = self.etree.SubElement(element, 'e%d' % i)
+
+        events = [(event, elem.tag) for event, elem in iterwalk(root, events=('start', 'end'))]
+        self.assertEqual(
+            [('start', 'e%d' % i) for i in range(100)] +
+            [('end', 'e%d' % i) for i in reversed(range(100))],
+            events)
+
+    def test_iterwalk_comment_run(self):
+        iterwalk = self.etree.iterwalk
+        root = self.etree.XML(b'<a>' + b'<!--c-->' * 100 + b'<b/></a>')
+
+        events = list(iterwalk(root, events=('start', 'end', 'comment')))
+        self.assertEqual(
+            [('start', root)] +
+            [('comment', comment) for comment in root[:100]] +
+            [('start', root[100]), ('end', root[100]), ('end', root)],
+            events)
+
     def test_iterwalk_getiterator(self):
         iterwalk = self.etree.iterwalk
         root = self.etree.XML(b'<a><b><d/></b><c/></a>')
@@ -1718,6 +1879,10 @@ class ETreeOnlyTestCase(HelperTestCase):
         text = list(root.itertext(with_tail=False))
         self.assertEqual(["RTEXT", "ATEXT"],
                           text)
+
+    def test_itertext_comment_run(self):
+        root = self.etree.XML(b'<a>A' + b'<!--c-->t' * 100 + b'<b>B</b></a>')
+        self.assertEqual(['A'] + ['t'] * 100 + ['B'], list(root.itertext()))
 
     def test_resolve_string_dtd(self):
         parse = self.etree.parse
@@ -2149,6 +2314,54 @@ class ETreeOnlyTestCase(HelperTestCase):
         self.assertEqual('test', root.tail)
         self.assertEqual(b'<root/><![CDATA[test]]>',
                          tostring(root))
+
+    def test_move_preserves_mixed_cdata_tail(self):
+        for operation, expected in (
+                ('append', b'<dst><old/><move/>a<![CDATA[<&>]]>b<![CDATA[]]></dst>'),
+                ('insert', b'<dst><move/>a<![CDATA[<&>]]>b<![CDATA[]]><old/></dst>'),
+                ('replace', b'<dst><move/>a<![CDATA[<&>]]>b<![CDATA[]]></dst>'),
+                ('remove', b'<dst><old/></dst>')):
+            with self.subTest(operation=operation):
+                source = self.etree.XML(
+                    '<!DOCTYPE src [<!ENTITY x "X">]>'
+                    '<src><move/>a<![CDATA[<&>]]>b<![CDATA[]]>&x;after<keep/></src>',
+                    self.etree.XMLParser(strip_cdata=False, resolve_entities=False))
+                node = source[0]
+                target = self.etree.XML('<dst><old/></dst>')
+
+                if operation == 'append':
+                    target.append(node)
+                elif operation == 'insert':
+                    target.insert(0, node)
+                elif operation == 'replace':
+                    target.replace(target[0], node)
+                else:
+                    source.remove(node)
+
+                self.assertEqual(self.etree.tostring(source), b'<src>&x;after<keep/></src>')
+                self.assertEqual(self.etree.tostring(target), expected)
+                self.assertEqual(
+                    self.etree.tostring(node), b'<move/>a<![CDATA[<&>]]>b<![CDATA[]]>')
+
+    def test_copy_preserves_mixed_cdata_tail(self):
+        for copier in (copy.copy, copy.deepcopy):
+            with self.subTest(copier=copier):
+                source = self.etree.XML(
+                    '<!DOCTYPE src [<!ENTITY x "X">]>'
+                    '<src><node/>a<![CDATA[<&>]]>b<![CDATA[]]>&x;after<keep/></src>',
+                    self.etree.XMLParser(strip_cdata=False, resolve_entities=False))
+                original = self.etree.tostring(source)
+
+                copied = copier(source[0])
+
+                self.assertEqual(self.etree.tostring(source), original)
+                del source
+                gc.collect()
+
+                self.assertEqual(
+                    self.etree.tostring(copied), b'<node/>a<![CDATA[<&>]]>b<![CDATA[]]>')
+                copied.tail = 'changed'
+                self.assertEqual(self.etree.tostring(copied), b'<node/>changed')
 
     def test_cdata_type(self):
         CDATA = self.etree.CDATA
@@ -4172,6 +4385,32 @@ class ETreeOnlyTestCase(HelperTestCase):
         self.assertRaises(SyntaxError, root.findall, '//')  # absolute path on Element
         self.assertRaises(SyntaxError, root.findall, './//')
 
+    def test_findall_text_predicate_entities(self):
+        # Text predicates compare the text of unresolved entity references, not their names.
+        etree = self.etree
+        parser = etree.XMLParser(resolve_entities=False, huge_tree=True)
+        root = etree.XML(
+            '<!DOCTYPE r [<!ENTITY i "hu"><!ENTITY e "&i;&i;"><!ENTITY m "h<b>u</b>">'
+            '<!ENTITY z "">]><r><a>&e;</a><a>x&m;&z;y</a></r>', parser)
+        self.assertEqual(root[0][0].tag, etree.Entity)
+
+        def count(path):
+            return len(root.findall(path))
+
+        self.assertEqual(count("a[.='huhu']"), 1)
+        self.assertEqual(count("a[.='&e;']"), 0)
+        self.assertEqual(count("a[.='huh']"), 0)
+        self.assertEqual(count("a[.='huhux']"), 0)
+        self.assertEqual(count("a[.='xhuy']"), 1)
+        self.assertEqual(count(".[a='huhu']"), 1)
+
+        # Entities expanding to nothing stop matching after 1000 expansions instead of walking
+        # all 10**4 references; deeper nesting hits libxml2's own amplification limit.
+        entities = ['<!ENTITY e0 "">'] + [
+            f'<!ENTITY e{i} "{f"&e{i-1};" * 10}">' for i in range(1, 5)]
+        root = etree.XML(f'<!DOCTYPE r [{"".join(entities)}]><r><a>&e4;</a></r>', parser)
+        self.assertEqual(count("a[.='']"), 0)
+
     def test_find_bytearray_tag_in_findall_iteration(self):
         etree = self.etree
         root = etree.XML('<r><a/><a/><c/></r>')
@@ -5196,6 +5435,135 @@ class ETreeOnlyTestCase(HelperTestCase):
         self.assertEqual(len(root), 1)
         self.assertEqual(root[0].tag, 'child')
 
+    def test_child_proxy_release_with_cdata(self):
+        content = 'text<![CDATA[cdata]]>' * 8
+        root = etree.XML(
+            f'<root><child>{content}</child></root>',
+            etree.XMLParser(strip_cdata=False),
+        )
+
+        # Repeatedly create and release the child proxy.
+        for _ in range(3):
+            self.assertEqual(root[0].tag, 'child')
+
+        child = root[0]
+        del root
+
+        # The subtree must remain intact after releasing its root proxy.
+        self.assertEqual(child.getparent().tag, 'root')
+        self.assertEqual(
+            etree.tostring(child),
+            f'<child>{content}</child>'.encode(),
+        )
+
+    def _test_deep_tree_traversal(self, use_iter):
+        depth = 64
+        root = etree.Element('node')
+        node = root
+
+        for _ in range(depth):
+            node.text = 'text'
+            node = etree.SubElement(node, 'node')
+
+        node.tag = 'leaf'
+        del node
+
+        if use_iter:
+            for leaf in root.iter():
+                pass
+        else:
+            leaf = root[0]
+            root = None
+            for _ in range(depth - 1):
+                leaf = leaf[0]
+
+        self.assertEqual(leaf.tag, 'leaf')
+
+        # Releasing the root proxy must not invalidate the descendant.
+        root = None
+        root = leaf.getroottree().getroot()
+        self.assertEqual(root.tag, 'node')
+        self.assertEqual(leaf.getparent().text, 'text')
+        self.assertEqual(sum(1 for _ in leaf.iterancestors()), depth)
+
+    def test_deep_tree_child_traversal(self):
+        self._test_deep_tree_traversal(use_iter=False)
+
+    def test_deep_tree_iteration(self):
+        self._test_deep_tree_traversal(use_iter=True)
+
+    def test_deep_tree_proxy_release_is_linear(self):
+        # Releasing a parent proxy while its child keeps a live proxy must
+        # not walk the whole ancestor chain, or this becomes quadratic.
+        depth = 20_000
+        root = etree.Element('node')
+        node = root
+        for _ in range(depth):
+            node = etree.SubElement(node, 'node')
+
+        node = root
+        root = None
+        count = 0
+        while len(node):
+            node = node[0]
+            count += 1
+        self.assertEqual(count, depth)
+
+    def test_proxy_release_with_distant_ancestor_proxy(self):
+        # Releasing a proxy must find a proxied ancestor however far up it
+        # is, otherwise a still linked part of the tree gets freed.
+        for depth in range(1, 20):
+            for detach in (False, True):
+                with self.subTest(depth=depth, detach=detach):
+                    parent = etree.Element('parent')
+                    top = etree.SubElement(parent, 'top')
+                    node = top
+                    for _ in range(depth):
+                        node = etree.SubElement(node, 'node')
+                    node.tag = 'leaf'
+                    del node
+                    if detach:
+                        parent.remove(top)
+                        held = top
+                    else:
+                        held = parent
+                    del top, parent
+
+                    # 'held' is the only proxy, at least 'depth' levels above
+                    # the leaf, which gets released again right away.
+                    leaf = held.find('.//leaf')
+                    del leaf
+
+                    expected = (
+                        b'<top>' + b'<node>' * (depth - 1) + b'<leaf/>'
+                        + b'</node>' * (depth - 1) + b'</top>'
+                    )
+                    if not detach:
+                        expected = b'<parent>' + expected + b'</parent>'
+                    self.assertEqual(etree.tostring(held), expected)
+
+    def test_proxy_collect_sibling_traversal(self):
+        depth = 64
+        root = etree.Element('node')
+        node = root
+        for _ in range(depth):
+            leaf = etree.SubElement(node, 'leaf')
+            leaf.tail = 'text'
+            node = etree.SubElement(node, 'node')
+
+        parent = root
+        for _ in range(depth - 1):
+            parent = parent[1]
+        leaf = parent[0]
+        sibling = parent[1]
+
+        root = None
+        parent = None
+        leaf = None
+        self.assertEqual(sibling.tag, 'node')
+        self.assertEqual(sibling.getprevious().tag, 'leaf')
+        self.assertEqual(sibling.getparent().tag, 'node')
+
     def test_element_refcycle(self):
         class SubEl(etree.ElementBase):
             pass
@@ -5811,27 +6179,29 @@ class ETreeC14NTestCase(HelperTestCase):
             handle_div_end(event, element)
 
     def test_python3_problem_filebased_iterparse(self):
-        with open('test.xml', 'w+b') as f:
-            f.write(b'''<?xml version="1.0" encoding="utf-8"?> <some_ns_id:some_head_elem xmlns:some_ns_id="http://www.example.com" xmlns:xhtml="http://www.w3.org/1999/xhtml"><xhtml:div></xhtml:div></some_ns_id:some_head_elem>''')
         def handle_div_end(event, element):
             if event == 'end' and element.tag.lower() == "{http://www.w3.org/1999/xhtml}div":
                 # for ns_id, ns_uri in element.nsmap.items():
                 #     print(type(ns_id), type(ns_uri), ns_id, '=', ns_uri)
                 etree.tostring(element, method="c14n2")
-        for event, element in etree.iterparse(
-            source='test.xml',
-            events=('start', 'end')
-        ):
-            handle_div_end(event, element)
+        with tmpfile() as filename:
+            with open(filename, 'w+b') as f:
+                f.write(b'''<?xml version="1.0" encoding="utf-8"?> <some_ns_id:some_head_elem xmlns:some_ns_id="http://www.example.com" xmlns:xhtml="http://www.w3.org/1999/xhtml"><xhtml:div></xhtml:div></some_ns_id:some_head_elem>''')
+            for event, element in etree.iterparse(
+                source=filename,
+                events=('start', 'end')
+            ):
+                handle_div_end(event, element)
 
     def test_python3_problem_filebased_parse(self):
-        with open('test.xml', 'w+b') as f:
-            f.write(b'''<?xml version="1.0" encoding="utf-8"?> <some_ns_id:some_head_elem xmlns:some_ns_id="http://www.example.com" xmlns:xhtml="http://www.w3.org/1999/xhtml"><xhtml:div></xhtml:div></some_ns_id:some_head_elem>''')
+        with tmpfile() as filename:
+            with open(filename, 'w+b') as f:
+                f.write(b'''<?xml version="1.0" encoding="utf-8"?> <some_ns_id:some_head_elem xmlns:some_ns_id="http://www.example.com" xmlns:xhtml="http://www.w3.org/1999/xhtml"><xhtml:div></xhtml:div></some_ns_id:some_head_elem>''')
+            tree = etree.parse(source=filename)
         def serialize_div_element(element):
             # for ns_id, ns_uri in element.nsmap.items():
             #     print(type(ns_id), type(ns_uri), ns_id, '=', ns_uri)
             etree.tostring(element, method="c14n2")
-        tree = etree.parse(source='test.xml')
         root = tree.getroot()
         div = root.xpath('//xhtml:div', namespaces={'xhtml':'http://www.w3.org/1999/xhtml'})[0]
         serialize_div_element(div)
