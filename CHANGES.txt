@@ -53,10 +53,11 @@ Bugs fixed
   instead of setting a ``value`` attribute on the ``<select>`` element.
   Patch by Alex Castillo Gonzalez.
 
-* The soupparser resolved character references again although BeautifulSoup had already
-  resolved them.  Text and attribute values that contained an escaped reference lost one
-  level of escaping, and inside ``<style>`` and ``<script>``, where references are not
+* GH#638: The soupparser resolved character references again although BeautifulSoup
+  had already resolved them.  Text and attribute values that contained an escaped reference
+  lost one level of escaping, and inside ``<style>`` and ``<script>``, where references are not
   references, the decoded text was serialised unescaped and could inject markup.
+  Patches by Nayana-Naik73.
 
 * Parsing from a file path in the soupparser did not close the file it opened.
 

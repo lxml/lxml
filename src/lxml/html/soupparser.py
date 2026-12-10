@@ -230,13 +230,12 @@ def _init_node_converters(makeelement):
 
     def map_attrs(bs_attrs) -> dict:
         if isinstance(bs_attrs, dict):  # bs4
-            attribs = {}
-            for k, v in bs_attrs.items():
-                if isinstance(v, list):
-                    v = " ".join(v)
-                attribs[k] = str(v)
+            attribs = {
+                k: " ".join(v) if isinstance(v, list) else v
+                for k, v in bs_attrs.items()
+            }
         else:
-            attribs = {k: str(v) for k, v in bs_attrs}
+            attribs = {k: v for k, v in bs_attrs}
         return attribs
 
     def append_text(parent, text):
