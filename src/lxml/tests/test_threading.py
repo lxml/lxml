@@ -529,7 +529,6 @@ class ThreadingTestCase(HelperTestCase):
         # then, additionally include the main thread (and its parent dict)
         self._run_threads(10, testrun, main_func=testrun)
 
-    @unittest.skipIf(IS_PYPY, "currently crashes PyPy")
     def test_concurrent_proxies(self):
         XML = self.etree.XML
         root = XML(b'<root><a>A</a><b xmlns="test">B</b><c/></root>')
@@ -716,7 +715,8 @@ class ThreadPipelineTestCase(HelperTestCase):
             last.start()
         return in_queue, start, last
 
-    @unittest.skipIf(IS_PYPY, "currently crashes PyPy")
+    @unittest.skipIf(IS_PYPY and sys.pypy_version_info < (8, 1, 1),
+                     "extend() fails with a SystemError on PyPy before 8.1.1")
     def test_thread_pipeline_thread_parse(self):
         item_count = self.item_count
         xml = self.xml.replace(b'thread', b'THREAD')  # use fresh tag names
@@ -751,7 +751,8 @@ class ThreadPipelineTestCase(HelperTestCase):
         for i, result in enumerate(results[1:]):
             self.assertEqual(comparison, result)
 
-    @unittest.skipIf(IS_PYPY, "currently crashes PyPy")
+    @unittest.skipIf(IS_PYPY and sys.pypy_version_info < (8, 1, 1),
+                     "extend() fails with a SystemError on PyPy before 8.1.1")
     def test_thread_pipeline_global_parse(self):
         item_count = self.item_count
         xml = self.xml.replace(b'thread', b'GLOBAL')  # use fresh tag names
