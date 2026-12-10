@@ -67,7 +67,7 @@ python -m pip install -U beautifulsoup4 cssselect html5lib rnc2rng ${EXTRA_DEPS}
 python -m pip install --no-deps lxml_html_clean || exit 1
 
 if [[ "$COVERAGE" == "true" ]]; then
-  python -m pip install "coverage<5" || exit 1
+  python -m pip install coverage || exit 1
 fi
 
 # Build
