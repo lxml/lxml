@@ -45,7 +45,7 @@ Bugs fixed
 * GH#565: The ElementPath rewrite in 7.0a1 mishandled indices in paths.
   Patch by Patrick Hintermayer.
 
-* Parsing with a parser target that has a ``doctype()`` method ignored the internal DTD subset,
+* GH#642: Parsing with a parser target that has a ``doctype()`` method ignored the internal DTD subset,
   so that entities declared in it were undefined and libxml2 2.14 rejected the entity declarations.
 
 * LP#2175571: Moving elements to another document could deadlock since lxml 7.0
