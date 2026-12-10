@@ -248,9 +248,9 @@ jobs:
         uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         if: runner.os == 'Linux' || runner.os == 'macOS'
         with:
-          max-size: 100M
+          max-size: ${{ (matrix.env.STATIC_DEPS == false || matrix.env.STATIC_DEPS == 'false') && '100M' || '200M' }}
           create-symlink: true
-          key: ${{ runner.os }}-${{ runner.arch }}-ccache${{ matrix.extra_hash }}-${{ matrix.python-version }}-${{ matrix.env.STATIC_DEPS }}-${{ matrix.env.LIBXML2_VERSION || env.LIBXML2_VERSION }}-${{ matrix.env.LIBXSLT_VERSION || env.LIBXSLT_VERSION }}
+          key: ${{ runner.os }}-${{ runner.arch }}-ccache${{ matrix.extra_hash }}-${{ (matrix.env.STATIC_DEPS == false || matrix.env.STATIC_DEPS == 'false') && matrix.python-version || 'anypy' }}-${{ matrix.env.STATIC_DEPS }}-${{ matrix.env.LIBXML2_VERSION || env.LIBXML2_VERSION }}-${{ matrix.env.LIBXSLT_VERSION || env.LIBXSLT_VERSION }}
 
       - name: Cache [libs]
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

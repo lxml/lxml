@@ -10,8 +10,12 @@ Features added
 
 * LP#2172456: Several parts of the API now accept ``bytearray`` values in addition to ``bytes``.
 
-* GH#541: ``xmlfile.element()`` now validates its tag names.
-  Patch by Nayana-Naik73.
+* GH#541, GH#556: The API now validates the target name of processing instructions, the name of entities
+  and the tag name passed into ``xmlfile.element()``.
+  Patches by Nayana-Naik73.
+
+* GH#553: Deallocating temporarily used element proxy objects is faster in many tree traversal scenarios.
+  Patches by Pierre-Louis Peeters.
 
 * GH#542, GH#552: soupparser is faster for large input trees.
   It is also compiled now which improves the overall conversion performance.
@@ -38,8 +42,12 @@ Bugs fixed
   with ``IndexError``.  It is now kept as following sibling.
   Patch by cherith.
 
-* GH#543: Repeated ElementPath searches could leak an index counter into the next run since lxml 7.0.
-  Patch by Nayana-Naik73.
+* GH#565: The ElementPath rewrite in 7.0a1 mishandled indices in paths.
+  Patch by Patrick Hintermayer.
+
+* LP#2175571: Moving elements to another document could deadlock since lxml 7.0
+  when another thread released its last references to elements in the moved subtree.
+  Patch by Pierre-Yves Le Borgne.
 
 * GH#545: ``lxml.html.fill_form()`` now selects the matching ``<option>`` of a single-valued ``<select>``
   instead of setting a ``value`` attribute on the ``<select>`` element.
@@ -70,6 +78,11 @@ Bugs fixed
 * Tag and attribute names passed into ``xmlfile.element()`` and ``htmlfile.element()``
   were not validated and could inject arbitrary markup into the output.
 
+* GH#557: Attribute names set on HTML elements (``.set()``, ``.attrib`` and the ``attrib`` argument of
+  ``Element()``/``SubElement()``) were not validated and could inject arbitrary markup into the
+  serialised output.  HTML attribute names containing ``=`` are also rejected now, here and in ``htmlfile``.
+  Patch by Anaya Williams.
+
 * GHSA-59qx-3jjv-x996: The fix in lxml 6.2.0 did not work with libxml2 < 2.13, which parses entities
   in a separate parser context.  ``iterparse()`` and ``XMLPullParser`` could still crash with it
   on entities that fail to parse, but also on comments and PIs in entities and on entities
@@ -85,10 +98,32 @@ Bugs fixed
   left-over events of the failed document, which could refer to elements that were already freed.
   Patch by Pierre-Yves Le Borgne.
 
+* LP#2115529, GH#615: In PyPy, lxml did not release the GIL around calls into libxml2 and libxslt
+  and did not lock parsers and XPath evaluators that are shared between threads.
+  Threads that wait for each other could deadlock, e.g. a thread that parses a URL or pipe
+  which another thread serves, or a thread that waits for a lock which another thread holds
+  while it runs Python code.
+  Patch by Pierre-Yves Le Borgne.
+
+* GH#554, GH#610, GH#612, GH#625: Some test portability issues were resolved.
+  Patches by Pierre-Louis Peeters and Pierre-Yves Le Borgne.
+
 Other changes
 -------------
 
-* Binary wheels use libxml2 2.15.4, libxslt 1.1.45, libiconv 1.19 and zlib 1.4, also on Windows.
+* GH#563: ``lxml.html.tostring()`` no longer removes ``<meta http-equiv="Content-Type">``
+  tags from its output, and the ``include_meta_content_type`` option is deprecated and
+  ignored.  The removal ran a regular expression over the serialised result, which also
+  matched that text in comments and in ``<script>`` and ``<style>`` content, where libxml2
+  writes it unescaped, and then deleted everything up to the next ``>``.  It also never
+  touched the HTML5 ``<meta charset="...">`` equivalent.  Encoding declarations should be
+  set or removed in the tree before serialising instead.
+  Patch by Nayana-Naik73.
+
+* GH#539: The Build on Windows now uses vcpkg.
+  Patch by Kagami Sascha Rosylight.
+
+* Binary wheels use the latest libxml2 2.15.4, libxslt 1.1.45, libiconv 1.19 and zlib 1.4, also on Windows.
   The old ``manylinux2014`` wheels use libiconv 1.18 due to build incompatibilities.
   Some libxml2 features that are pending upstream removal are explicitly enabled:
   decompression with zlib, RelaxNG and the builtin (non-ISO) schematron.
@@ -97,6 +132,9 @@ Other changes
 
 * LP#2175761: The C code that Cython generates for ``lxml.etree`` no longer depends on ``PYTHONHASHSEED``.
   The C types that Cython inferred for some untyped variables depended on the string hash seed.
+  Patch by Pierre-Yves Le Borgne.
+
+* GH#615: The ``--without-threading`` build option was removed.
   Patch by Pierre-Yves Le Borgne.
 
 
