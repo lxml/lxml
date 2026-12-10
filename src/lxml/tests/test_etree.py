@@ -1250,6 +1250,98 @@ class ETreeOnlyTestCase(HelperTestCase):
         # FIXME: would be nice to get some errors logged ...
         #self.assertTrue(len(parser.error_log) > 0, "error log is empty")
 
+    def test_feed_parser_discard_unclosed(self):
+        # Discarding a feed parser that was never closed frees the partial document,
+        # but must keep a document alive that parse events already handed out.
+        etree = self.etree
+        for _ in range(3):
+            parser = etree.XMLParser()
+            parser.feed('<root><a>text</a><b')
+            del parser
+
+            parser = etree.HTMLParser()
+            parser.feed('<html><body><p>text')
+            del parser
+
+        parser = etree.XMLPullParser(events=('start',))
+        parser.feed('<root><a>text</a><b>')
+        elements = [el for _, el in parser.read_events()]
+        del parser
+        gc.collect()
+        self.assertEqual(['root', 'a', 'b'], [el.tag for el in elements])
+        self.assertEqual('text', elements[1].text)
+        self.assertEqual(['a', 'b'], [el.tag for el in elements[0]])
+        self.assertEqual(b'<root><a>text</a><b/></root>', etree.tostring(elements[0]))
+
+    def _assert_no_document_leak(self, parse_once, count=200):
+        # If the parser leaks a document in each run, the process grows by
+        # 70 MB or more (with the test documents and counts used below).
+        try:
+            with open('/proc/self/statm') as f:
+                f.read()
+        except OSError:
+            self.skipTest("needs /proc/self/statm")
+
+        def rss_kb():
+            with open('/proc/self/statm') as f:
+                return int(f.read().split()[1]) * os.sysconf('SC_PAGE_SIZE') // 1024
+
+        def run(count):
+            for i in range(count):
+                parse_once()
+                if i % 20 == 0:
+                    gc.collect()
+            gc.collect()
+
+        run(count // 10)
+        before = rss_kb()
+        run(count)
+        self.assertLess(rss_kb() - before, 20 * 1024)
+
+    def test_feed_parser_discard_unclosed_no_leak(self):
+        etree = self.etree
+        data = b'<root>' + b'<a x="1">text</a>' * 1000
+
+        def parse_once():
+            parser = etree.XMLParser()
+            parser.feed(data)
+
+        self._assert_no_document_leak(parse_once)
+
+    def test_html_feed_parser_discard_unclosed_no_leak(self):
+        etree = self.etree
+        data = b'<html><body>' + b'<p x="1">text</p>' * 1000
+
+        def parse_once():
+            parser = etree.HTMLParser()
+            parser.feed(data)
+
+        self._assert_no_document_leak(parse_once)
+
+    def test_parser_target_feed_exception_no_leak(self):
+        # The target does not build a tree, so only the (empty) document leaks.
+        etree = self.etree
+        data = b'<root>' + b'<a x="1">text</a>' * 10
+
+        class Target:
+            count = 0
+            def start(self, tag, attrib):
+                self.count += 1
+                if self.count == 5:
+                    raise ValueError("TargetError")
+            def end(self, tag):
+                pass
+            def data(self, data):
+                pass
+            def close(self):
+                return "DONE"
+
+        def parse_once():
+            parser = etree.XMLParser(target=Target())
+            self.assertRaises(ValueError, parser.feed, data)
+
+        self._assert_no_document_leak(parse_once, count=3000)
+
     def test_feed_parser_recover_no_id_dict(self):
         # test that recover mode plays nicely with the no-id-dict setup
         parser = self.etree.XMLParser(recover=True, collect_ids=False)
