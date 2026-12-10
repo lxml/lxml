@@ -687,6 +687,14 @@ cdef class _ParserContext(_ResolverContext):
                 # crash when trying to xmlFree() a static SAX handler.
                 # Thus, make sure we disconnect the handler interceptor here at the latest.
                 self._validator.disconnect()
+            c_doc = self._c_ctxt.myDoc
+            if c_doc is not NULL:
+                # A feed parser that was never closed still holds the partially parsed
+                # document.  Free it, unless a Python document proxy already owns it
+                # (e.g. from parse events).
+                self._c_ctxt.myDoc = NULL
+                if self._doc is None or self._doc._c_doc is not c_doc:
+                    tree.xmlFreeDoc(c_doc)
             xmlparser.xmlFreeParserCtxt(self._c_ctxt)
 
     cdef _ParserContext _copy(self):
