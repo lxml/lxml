@@ -903,7 +903,6 @@ class ETreeOnlyTestCase(HelperTestCase):
         parser = XMLParser(target=etree.TreeBuilder())
         self.assertRaises(self.etree.XMLSyntaxError, fromstring, xml, parser)
 
-    @unittest.skipIf(IS_PYPY, "currently crashes PyPy")
     def test_parser_reentry_from_target(self):
         fromstring = self.etree.fromstring
         XMLParser = self.etree.XMLParser
@@ -5423,7 +5422,6 @@ class ETreeOnlyTestCase(HelperTestCase):
         result = tostring(a, encoding='unicode', pretty_print=True)
         self.assertEqual(result, "<a>\n  <b/>\n  <c/>\n</a>\n")
 
-    @unittest.skipIf(IS_PYPY, "currently crashes PyPy")
     def test_pypy_proxy_collect(self):
         root = etree.Element('parent')
         etree.SubElement(root, 'child')
