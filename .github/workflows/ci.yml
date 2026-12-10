@@ -245,7 +245,7 @@ jobs:
           ln -s /usr/local/bin/glibtoolize /usr/local/bin/libtoolize
 
       - name: ccache
-        uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        uses: hendrikmuhs/ccache-action@c8eb9d11a6190c4bad1cf7dbe822b648672895ae # v1.2.27
         if: runner.os == 'Linux' || runner.os == 'macOS'
         with:
           max-size: ${{ (matrix.env.STATIC_DEPS == false || matrix.env.STATIC_DEPS == 'false') && '100M' || '200M' }}
