@@ -639,31 +639,20 @@ def parse_html(html, cleanup=True):
     Parses an HTML fragment, returning an lxml element.  Note that the HTML will be
     wrapped in a <div> tag that was not in the original document.
 
-    If cleanup is true, make sure there's no <head> or <body>, and get
-    rid of any <ins> and <del> tags.
+    If cleanup is true, get rid of any <ins> and <del> tags.  The page
+    structure (<html>, <head>, <body>) is dropped by the fragment parser.
     """
+    el = fragment_fromstring(html, create_parent=True)
     if cleanup:
-        # This removes any extra markup or structure like <head>:
-        html = cleanup_html(html)
-    return fragment_fromstring(html, create_parent=True)
+        cleanup_html(el)
+    return el
 
 
-_search_body = re.compile(r'<body.*?>', re.I|re.S).search
-_search_end_body = re.compile(r'</body.*?>', re.I|re.S).search
-_replace_ins_del = re.compile(r'</?(ins|del).*?>', re.I|re.S).sub
-
-def cleanup_html(html):
-    """ This 'cleans' the HTML, meaning that any page structure is removed
-    (only the contents of <body> are used, if there is any <body).
-    Also <ins> and <del> tags are removed.  """
-    match = _search_body(html)
-    if match:
-        html = html[match.end():]
-    match = _search_end_body(html)
-    if match:
-        html = html[:match.start()]
-    html = _replace_ins_del('', html)
-    return html
+def cleanup_html(el):
+    """ This 'cleans' a parsed fragment in place by unwrapping its <ins> and
+    <del> elements, as that markup only gets confusing in a diff.  """
+    for ins_or_del in list(el.iter('ins', 'del')):
+        ins_or_del.drop_tag()
 
 
 def split_trailing_whitespace(word):
