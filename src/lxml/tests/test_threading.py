@@ -530,40 +530,29 @@ class ThreadingTestCase(HelperTestCase):
         self._run_threads(10, testrun, main_func=testrun)
 
     def test_concurrent_iddict_while_ids_change(self):
-        # Threads use a shared ID dictionary while another thread adds and removes
+        # Threads use a shared ID dictionary while the main thread adds and removes
         # ID attributes, which changes the ID table of the document.
         root, ids = self.etree.XMLDTDID(
             '<!DOCTYPE r [<!ATTLIST e id ID #IMPLIED>]><r>' +
             ''.join(f'<e id="i{k}">t{k}</e>' for k in range(40)) + '</r>')
-        reader_count = 8
-        start = threading.Barrier(reader_count + 1)
-        results = []
 
         def change_ids():
-            start.wait()
             for k in range(500):
                 element = self.etree.SubElement(root, 'e', id=f'n{k}')
                 del element.attrib['id']
 
         def use_ids():
-            start.wait()
-            found = []
             for k in range(500):
                 key = f'i{k % 40}'
-                found.append(key in ids and ids[key].get('id') == key)
+                self.assertIn(key, ids)
+                self.assertEqual(key, ids[key].get('id'))
                 if k % 10 == 0:
                     # Snapshots, shared or new, which contain at least the parsed IDs.
                     snapshot = ids if k % 100 == 0 else ids.copy()
-                    found.append(len(snapshot) >= 40 and len(snapshot.items()) >= 40)
-            results.append(all(found))
+                    self.assertGreaterEqual(len(snapshot), 40)
+                    self.assertGreaterEqual(len(snapshot.items()), 40)
 
-        threads = [threading.Thread(target=change_ids)]
-        threads += [threading.Thread(target=use_ids) for _ in range(reader_count)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-        self.assertEqual([True] * reader_count, results)
+        self._run_threads(8, use_ids, main_func=change_ids)
 
     def test_concurrent_iddict_first_items(self):
         # Two threads list the items of a new ID dictionary at the same time, so both
@@ -594,12 +583,9 @@ class ThreadingTestCase(HelperTestCase):
             if name == 'first':
                 first_done.set()
 
-        threads = [threading.Thread(target=list_items, args=(name,))
-                   for name in ('first', 'second')]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+        # 'first' runs in a new thread, 'second' in the main thread.
+        self._run_threads(1, lambda: list_items('first'),
+                          main_func=lambda: list_items('second'))
         self.assertIs(items['first'][0], items['second'][0])
         self.assertIs(items['first'][0], ids.items()[0])
 
