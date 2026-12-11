@@ -79,6 +79,31 @@ cdef bint _isAncestorOrSame(xmlNode* c_ancestor, xmlNode* c_node) noexcept:
         c_node = c_node.parent
     return False
 
+cdef inline void _unlockDict(python.PyObject* names_dict) noexcept:
+    """Unlock the result of _Document.lock_dict().
+    """
+    if names_dict is not NULL:
+        (<_ParserDictionary> names_dict).unlock()
+
+cdef inline void _unlockDictOwned(python.PyObject* names_dict) noexcept:
+    """Unlock the result of _Document.lock_dict_owned().
+    """
+    if names_dict is not NULL:
+        (<_ParserDictionary> names_dict).unlock_owned()
+
+cdef inline python.PyObject* _lockDictForMove(_Document doc, xmlDoc* c_source_doc,
+                                              bint moved_by_libxml2=True) noexcept:
+    """Lock the names dict of 'doc' while nodes of 'c_source_doc' move into it, if
+    the names of the nodes must be added to it.  If libxml2 links the nodes into the
+    document (xmlAddPrevSibling() etc.), versions 2.10 to 2.12 also look up the names
+    when the two documents share their dict.  Pass the result to _unlockDict().
+    """
+    if c_source_doc.dict is doc._c_doc.dict and (
+            not moved_by_libxml2 or c_source_doc is doc._c_doc or
+            not 21000 <= _LIBXML_VERSION_INT < 21300):
+        return NULL
+    return doc.lock_dict()
+
 
 cdef _Element _makeElement(tag, xmlDoc* c_doc, _Document doc, _BaseParser parser=None,
                            text=None, tail=None, attrib=None, nsmap=None, dict extra_attrs=None):
@@ -122,7 +147,7 @@ cdef _Element _makeElement(tag, xmlDoc* c_doc, _Document doc, _BaseParser parser
     if is_new_doc:
         doc.initDict()
 
-    cdef xmlNode* c_node = _createElement(c_doc, name_utf)
+    cdef xmlNode* c_node = _createElement(doc, name_utf)
     if c_node is NULL:
         raise MemoryError()
     if is_new_doc:
@@ -170,7 +195,7 @@ cdef int _initNewElement(_Element element, bint is_html, name_utf, ns_utf,
     doc = _documentFactory(c_doc, parser)
     doc.initDict()
 
-    c_node = _createElement(c_doc, name_utf)
+    c_node = _createElement(doc, name_utf)
     if c_node is NULL:
         raise MemoryError()
     tree.xmlDocSetRootElement(c_doc, c_node)
@@ -188,12 +213,10 @@ cdef _Element _makeSubElement(_Element parent, tag, text=None, tail=None,
     attributes.
     """
     cdef xmlNode* c_node
-    cdef xmlDoc* c_doc
     if parent is None or parent._doc is None:
         return None
     _assertValidNode(parent)
     ns_utf, name_utf = _getNsTag(tag)
-    c_doc = parent._doc._c_doc
 
     if parent._doc.ishtml():
         if not _htmlTagNameIsValid(name_utf):
@@ -202,7 +225,7 @@ cdef _Element _makeSubElement(_Element parent, tag, text=None, tail=None,
         if not _xmlTagNameIsValid(name_utf):
             raise _buildXmlTagInvalidError(name_utf)
 
-    c_node = _createElement(c_doc, name_utf)
+    c_node = _createElement(parent._doc, name_utf)
     if c_node is NULL:
         raise MemoryError()
     tree.xmlAddChild(parent._c_node, c_node)
@@ -364,6 +387,7 @@ cdef _initNodeAttributes(xmlNode* c_node, _Document doc, attrib, dict extra):
 
 cdef int _addAttributeToNode(xmlNode* c_node, _Document doc, bint is_html,
                              name, value, set seen_tags) except -1:
+    cdef xmlNs* c_ns
     ns_utf, name_utf = tag = _getNsTag(name)
     if tag in seen_tags:
         return 0
@@ -375,12 +399,14 @@ cdef int _addAttributeToNode(xmlNode* c_node, _Document doc, bint is_html,
         raise _buildAttributeNameInvalidError(name_utf)
     value_utf = _utf8(value)
     if ns_utf is None:
-        new_attr = tree.xmlNewProp(c_node, _xcstr(name_utf), _xcstr(value_utf))
+        c_ns = NULL
     else:
         if not _uriIsValid(ns_utf):
             raise _buildURIInvalidError(ns_utf)
         c_ns = doc._findOrBuildNodeNs(c_node, _xcstr(ns_utf), NULL, 1)
-        new_attr = tree.xmlNewNsProp(c_node, c_ns, _xcstr(name_utf), _xcstr(value_utf))
+    names_dict = doc.lock_dict()
+    new_attr = tree.xmlNewNsProp(c_node, c_ns, _xcstr(name_utf), _xcstr(value_utf))
+    _unlockDict(names_dict)
     if new_attr is NULL:
         raise MemoryError()
     return 0
@@ -643,7 +669,9 @@ cdef int _setAttributeValue(_Element element, key, value) except -1:
         c_ns = NULL
     else:
         c_ns = element._doc._findOrBuildNodeNs(element._c_node, _xcstr(ns), NULL, 1)
+    names_dict = element._doc.lock_dict()
     tree.xmlSetNsProp(element._c_node, c_ns, c_tag, c_value)
+    _unlockDict(names_dict)
     return 0
 
 cdef int _delAttribute(_Element element, key) except -1:
@@ -1600,11 +1628,15 @@ cdef int _replaceSlice(_Element parent, xmlNode* c_node,
                 # move element and tail over
                 c_source_doc = element._c_node.doc
                 c_next = element._c_node.next
-                tree.xmlAddPrevSibling(c_node, element._c_node)
-                _moveTail(c_next, element._c_node)
+                names_dict = _lockDictForMove(parent._doc, c_source_doc)
+                try:
+                    tree.xmlAddPrevSibling(c_node, element._c_node)
+                    _moveTail(c_next, element._c_node)
 
-                # integrate element into new document
-                moveNodeToDocument(parent._doc, c_source_doc, element._c_node)
+                    # integrate element into new document
+                    moveNodeToDocument(parent._doc, c_source_doc, element._c_node)
+                finally:
+                    _unlockDict(names_dict)
 
                 # stop at the end of the slice
                 if slicelength > 0:
@@ -1679,7 +1711,11 @@ cdef int _appendChild(_Element parent, _Element child) except -1:
     _moveTail(c_next, c_node)
     # uh oh, elements may be pointing to different doc when
     # parent element has moved; change them too..
-    moveNodeToDocument(parent._doc, c_source_doc, c_node)
+    names_dict = _lockDictForMove(parent._doc, c_source_doc, moved_by_libxml2=False)
+    try:
+        moveNodeToDocument(parent._doc, c_source_doc, c_node)
+    finally:
+        _unlockDict(names_dict)
     return 0
 
 cdef int _prependChild(_Element parent, _Element child) except -1:
@@ -1692,18 +1728,22 @@ cdef int _prependChild(_Element parent, _Element child) except -1:
         raise ValueError("cannot append parent to itself")
     # store possible text node
     c_next = c_node.next
-    # move node itself
-    c_child = _findChildForwards(parent._c_node, 0)
-    if c_child is NULL:
-        tree.xmlUnlinkNode(c_node)
-        # do not call xmlAddChild() here since it would deep-traverse the tree
-        _linkChild(parent._c_node, c_node)
-    else:
-        tree.xmlAddPrevSibling(c_child, c_node)
-    _moveTail(c_next, c_node)
-    # uh oh, elements may be pointing to different doc when
-    # parent element has moved; change them too..
-    moveNodeToDocument(parent._doc, c_source_doc, c_node)
+    names_dict = _lockDictForMove(parent._doc, c_source_doc)
+    try:
+        # move node itself
+        c_child = _findChildForwards(parent._c_node, 0)
+        if c_child is NULL:
+            tree.xmlUnlinkNode(c_node)
+            # do not call xmlAddChild() here since it would deep-traverse the tree
+            _linkChild(parent._c_node, c_node)
+        else:
+            tree.xmlAddPrevSibling(c_child, c_node)
+        _moveTail(c_next, c_node)
+        # uh oh, elements may be pointing to different doc when
+        # parent element has moved; change them too..
+        moveNodeToDocument(parent._doc, c_source_doc, c_node)
+    finally:
+        _unlockDict(names_dict)
     return 0
 
 cdef int _appendSibling(_Element element, _Element sibling) except -1:
@@ -1726,23 +1766,27 @@ cdef int _addSibling(_Element element, _Element sibling, bint as_next) except -1
         raise ValueError("cannot add ancestor as sibling, please break cycle first")
     # store possible text node
     c_next = c_node.next
-    # move node itself
-    if as_next:
-        # must insert after any tail text
-        c_next_node = _nextElement(element._c_node)
-        if c_next_node is NULL:
-            c_next_node = element._c_node
-            while c_next_node.next:
-                c_next_node = c_next_node.next
-            tree.xmlAddNextSibling(c_next_node, c_node)
+    names_dict = _lockDictForMove(element._doc, c_source_doc)
+    try:
+        # move node itself
+        if as_next:
+            # must insert after any tail text
+            c_next_node = _nextElement(element._c_node)
+            if c_next_node is NULL:
+                c_next_node = element._c_node
+                while c_next_node.next:
+                    c_next_node = c_next_node.next
+                tree.xmlAddNextSibling(c_next_node, c_node)
+            else:
+                tree.xmlAddPrevSibling(c_next_node, c_node)
         else:
-            tree.xmlAddPrevSibling(c_next_node, c_node)
-    else:
-        tree.xmlAddPrevSibling(element._c_node, c_node)
-    _moveTail(c_next, c_node)
-    # uh oh, elements may be pointing to different doc when
-    # parent element has moved; change them too..
-    moveNodeToDocument(element._doc, c_source_doc, c_node)
+            tree.xmlAddPrevSibling(element._c_node, c_node)
+        _moveTail(c_next, c_node)
+        # uh oh, elements may be pointing to different doc when
+        # parent element has moved; change them too..
+        moveNodeToDocument(element._doc, c_source_doc, c_node)
+    finally:
+        _unlockDict(names_dict)
     return 0
 
 cdef bint isutf8l(const_xmlChar* s, size_t length) noexcept:

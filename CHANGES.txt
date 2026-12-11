@@ -49,6 +49,12 @@ Bugs fixed
   when another thread released its last references to elements in the moved subtree.
   Patch by Pierre-Yves Le Borgne.
 
+* GH#594, LP#2175572: Parsing in one thread while another thread created elements with the same
+  parser, or modified, copied or searched one of its documents, could corrupt names or crash,
+  also with the GIL, since both used the parser's shared names dictionary without a common lock.
+  Operations that look up or add names in that dictionary now wait while the parser is parsing.
+  Patch by Pierre-Yves Le Borgne.
+
 * GH#545: ``lxml.html.fill_form()`` now selects the matching ``<option>`` of a single-valued ``<select>``
   instead of setting a ``value`` attribute on the ``<select>`` element.
   Patch by Alex Castillo Gonzalez.
