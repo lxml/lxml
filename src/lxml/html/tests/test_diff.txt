@@ -70,6 +70,23 @@ Link and image URLs are escaped like any other text:
     <p>Print this <ins><img src="print.gif?a&amp;b"></ins> <del><img
     src="print.gif"></del> </p>
 
+Only real elements count as markup.  <ins> and <del> are dropped from the
+parsed tree, so markup that sits in an attribute value stays in it, and a
+tag whose name merely starts with "ins" or "del" is left alone:
+
+    >>> pdiff('<p>a</p>',
+    ...       '<p>b<del title="</p><script>alert(1)</script>">c</p>')
+    <p><ins>bc</ins></p> <p><del>a</del></p>
+    >>> pdiff('<p>a</p>',
+    ...       '<p>b<i title="<body><img src=x onerror=alert(1)>">c</i></p>')
+    <p><ins>b<i title="&lt;body&gt;&lt;img src=x
+    onerror=alert(1)&gt;">c</i></ins></p> <p><del>a</del></p>
+    >>> pdiff('<p>a</p>', '<p>b<i title="t</body>t">c</i></p>')
+    <p><ins>b<i title="t&lt;/body&gt;t">c</i></ins></p>
+    <p><del>a</del></p>
+    >>> pdiff('<p>a</p>', '<p>b<ins-card>c</ins-card></p>')
+    <p><ins>b<ins-card>c</ins-card></ins></p> <p><del>a</del></p>
+
 Images may sometimes not have 'src' attributes:
 
     >>> pdiff('<img src="tease"> <img> test <img src="test">', '<img> test <img src="toast">')

@@ -91,6 +91,13 @@ Bugs fixed
   serialised output.  HTML attribute names containing ``=`` are also rejected now, here and in ``htmlfile``.
   Patch by Anaya Williams.
 
+* ``lxml.html.diff.htmldiff()`` and ``html_annotate()`` removed ``<body>``, ``<ins>`` and ``<del>``
+  tags with regular expressions over the input string before parsing it, so the text of an
+  attribute value could end up as markup in the diff, and elements whose name merely starts
+  with "ins" or "del" were dropped.  Both now parse the input first and remove the ``<ins>``
+  and ``<del>`` elements from the tree.
+  Patch by Anaya Williams.
+
 * GHSA-59qx-3jjv-x996: The fix in lxml 6.2.0 did not work with libxml2 < 2.13, which parses entities
   in a separate parser context.  ``iterparse()`` and ``XMLPullParser`` could still crash with it
   on entities that fail to parse, but also on comments and PIs in entities and on entities
