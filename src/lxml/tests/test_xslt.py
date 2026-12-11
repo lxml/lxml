@@ -517,6 +517,27 @@ class ETreeXSLTTestCase(HelperTestCase):
         self.assertEqual('<html><body>B</body></html>',
                           str(res).strip())
 
+    def test_xslt_strip_space_element_input(self):
+        # libxslt removes the whitespace text nodes that xsl:strip-space strips from the input
+        # tree, here from the children of elements that are not the root element (LP#583249).
+        root = etree.XML('<root> <a> <b/> <c/> </a> <d> </d> </root>')
+        a, d = root
+        st = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:strip-space elements="*"/>
+  <xsl:template match="/"><out><xsl:copy-of select="*"/></out></xsl:template>
+</xsl:stylesheet>'''))
+
+        self.assertEqual(b'<out><a><b/><c/></a></out>', etree.tostring(st(a)))
+        self.assertEqual(['b', 'c'], [child.tag for child in a])
+        self.assertEqual(['c', 'b'], [child.tag for child in reversed(a)])
+
+        self.assertEqual(b'<out><d/></out>', etree.tostring(st(d)))
+        self.assertEqual(0, len(d))
+        self.assertIsNone(d.text)
+
+        self.assertEqual(b'<root> <a><b/><c/></a> <d/> </root>', etree.tostring(root))
+
     def test_xslt_include(self):
         tree = etree.parse(fileInTestDir('test1.xslt'))
         st = etree.XSLT(tree)
@@ -1422,6 +1443,30 @@ class ETreeXSLTExtFuncTestCase(HelperTestCase):
         result = tree.xslt(style)
         self.assertEqual(self._rootstring(result),
                           b'<A>X</A>')
+
+    def test_extension_appends_to_element_input(self):
+        # The input element is not the root element, so its children belong to a temporary
+        # root node while the stylesheet runs, and the extension function appends to the
+        # element itself.
+        root = etree.XML('<root><a><b/></a></root>')
+        a = root[0]
+
+        def append(ctxt, elements):
+            etree.SubElement(elements[0], 'c')
+            return len(elements[0])
+
+        style = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:myns="testns"
+    exclude-result-prefixes="myns">
+  <xsl:template match="/"><A><xsl:value-of select="myns:append(*)"/></A></xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'append'): append})
+
+        self.assertEqual(b'<A>2</A>', etree.tostring(style(a)))
+        self.assertEqual(['c', 'b'], [child.tag for child in reversed(a)])
+        etree.SubElement(a, 'd')
+        self.assertEqual(['b', 'c', 'd'], [child.tag for child in a])
 
     def test_variable_result_tree_fragment(self):
         tree = self.parse('<a><b>B</b><b/></a>')
