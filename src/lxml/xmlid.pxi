@@ -147,26 +147,16 @@ cdef class _IDDict:
         return iter(self.values())
 
     @cython.final
-    cdef list _key_list(self):
-        if not atomic_load(&self._keys_set):
-            keys = self._build_keys()
-            with cython.critical_section(self):
-                # The first thread that built the list sets it.
-                if self._keys is None:
-                    self._keys = keys
-                    atomic_add(&self._keys_set, 1)
-        return self._keys
+    cdef inline list _key_list(self):
+        if atomic_load(&self._keys_set):
+            return self._keys
+        return self._build_keys()
 
     @cython.final
-    cdef list _item_list(self):
-        if not atomic_load(&self._items_set):
-            items = self._build_items()
-            with cython.critical_section(self):
-                # The first thread that built the list sets it.
-                if self._items is None:
-                    self._items = items
-                    atomic_add(&self._items_set, 1)
-        return self._items
+    cdef inline list _item_list(self):
+        if atomic_load(&self._items_set):
+            return self._items
+        return self._build_items()
 
     @cython.final
     cdef list _build_keys(self):
@@ -178,7 +168,12 @@ cdef class _IDDict:
                              <tree.xmlHashScanner>_collectIdHashKeys, <python.PyObject*>keys)
         finally:
             doc.unlock_read()
-        return keys
+        with cython.critical_section(self):
+            # The first thread that built the list sets it.
+            if self._keys is None:
+                self._keys = keys
+                atomic_add(&self._keys_set, 1)
+        return self._keys
 
     @cython.final
     cdef list _build_items(self):
@@ -191,7 +186,12 @@ cdef class _IDDict:
                              <tree.xmlHashScanner>_collectIdHashItemList, <python.PyObject*>context)
         finally:
             doc.unlock_read()
-        return items
+        with cython.critical_section(self):
+            # The first thread that built the list sets it.
+            if self._items is None:
+                self._items = items
+                atomic_add(&self._items_set, 1)
+        return self._items
 
 
 cdef void _collectIdHashItemList(void* payload, void* context, xmlChar* name) noexcept:
