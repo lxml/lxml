@@ -3739,6 +3739,55 @@ class ETreeOnlyTestCase(HelperTestCase):
             b'</root>',
             self.etree.tostring(root))
 
+    def test_namespace_cleanup_many_elements_with_declarations(self):
+        xml = ('<r xmlns:a="A" xmlns:keep="K" xmlns:unused="U">' +
+               ''.join(f'<a:c xmlns:u{n}="U{n}" xmlns:b{n}="B{n}" b{n}:x="{n}">'
+                       f'<d xmlns:v{n}="V{n}"/></a:c>' for n in range(300)) +
+               '</r>').encode('utf8')
+        root = self.etree.fromstring(xml)
+        self.assertEqual(xml, self.etree.tostring(root))
+        self.etree.cleanup_namespaces(root, keep_ns_prefixes=['keep'])
+        self.assertEqual(
+            ('<r xmlns:a="A" xmlns:keep="K">' +
+             ''.join(f'<a:c xmlns:b{n}="B{n}" b{n}:x="{n}"><d/></a:c>' for n in range(300)) +
+             '</r>').encode('utf8'),
+            self.etree.tostring(root))
+
+    def test_namespace_cleanup_many_used_declarations(self):
+        xml = ('<r ' + ' '.join(f'xmlns:n{n}="N{n}"' for n in range(600)) + '>' +
+               ''.join(f'<n{n}:c/>' for n in range(0, 600, 2)) +
+               '</r>').encode('utf8')
+        root = self.etree.fromstring(xml)
+        self.assertEqual(xml, self.etree.tostring(root))
+        self.etree.cleanup_namespaces(root)
+        self.assertEqual(
+            ('<r ' + ' '.join(f'xmlns:n{n}="N{n}"' for n in range(0, 600, 2)) + '>' +
+             ''.join(f'<n{n}:c/>' for n in range(0, 600, 2)) +
+             '</r>').encode('utf8'),
+            self.etree.tostring(root))
+
+    def test_namespace_cleanup_subtree_with_many_declarations(self):
+        # 'late' is first used after many other declarations, and only the subtree
+        # gets cleaned up, not its parent or sibling.
+        xml = ('<r xmlns:p="P">'
+               '<top xmlns:late="L" xmlns:unused="U">' +
+               ''.join(f'<c xmlns:u{n}="U{n}"/>' for n in range(600)) +
+               '<late:x late:a="1"/>'
+               '</top>'
+               '<s xmlns:s="S"/>'
+               '</r>').encode('utf8')
+        root = self.etree.fromstring(xml)
+        self.assertEqual(xml, self.etree.tostring(root))
+        self.etree.cleanup_namespaces(root[0])
+        self.assertEqual(
+            b'<r xmlns:p="P">'
+            b'<top xmlns:late="L">' + b'<c/>' * 600 +
+            b'<late:x late:a="1"/>'
+            b'</top>'
+            b'<s xmlns:s="S"/>'
+            b'</r>',
+            self.etree.tostring(root))
+
     def test_namespace_cleanup_replace_default_namespace(self):
         # LP#2148019, made xmlNewNs() return NULL in _setNodeNamespaces() due to prefix reuse.
         xml = b'<root xmlns="nsa"><child>childtext</child></root>'
