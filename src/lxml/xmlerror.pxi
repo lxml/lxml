@@ -33,6 +33,23 @@ cdef void _initThreadLogging() noexcept:
 
 # Logging classes
 
+cdef extern from *:
+    """
+    /* For pointers that other threads read without a lock: a thread that loads a stored value
+       also sees everything that the storing thread wrote before. */
+    #ifdef Py_GIL_DISABLED
+        #define __lxml_load_ptr_acquire(ptr)  _Py_atomic_load_ptr_acquire(ptr)
+        #define __lxml_store_ptr_release(ptr, value)  _Py_atomic_store_ptr_release((ptr), (value))
+    #else
+        /* The GIL serialises the accesses. */
+        #define __lxml_load_ptr_acquire(ptr)  (*(ptr))
+        #define __lxml_store_ptr_release(ptr, value)  (*(ptr) = (value))
+    #endif
+    """
+    void* load_ptr_acquire "__lxml_load_ptr_acquire" (void* ptr) noexcept nogil
+    void store_ptr_release "__lxml_store_ptr_release" (void* ptr, void* value) noexcept nogil
+
+
 @cython.final
 @cython.freelist(16)
 cdef class _LogEntry:
@@ -142,40 +159,56 @@ cdef class _LogEntry:
         """The log message string.
         """
         cdef size_t size
-        if self._message is not None:
+        cdef char* c_message
+        # Log entries can be shared between threads (e.g. through a validator's error_log).
+        # The C string is only freed after setting the decoded message, which never changes
+        # afterwards, so once the C string is gone, the message can be read without locking.
+        if load_ptr_acquire(&self._c_message) is NULL:
             return self._message
-        if self._c_message is NULL:
-            return None
-        size = cstring_h.strlen(self._c_message)
-        if size > 0 and self._c_message[size-1] == b'\n':
-            size -= 1  # strip EOL
-        # cannot use funicode() here because the message may contain
-        # byte encoded file paths etc.
-        try:
-            self._message = self._c_message[:size].decode('utf8')
-        except UnicodeDecodeError:
-            try:
-                self._message = self._c_message[:size].decode(
-                    'ascii', 'backslashreplace')
-            except UnicodeDecodeError:
-                self._message = '<undecodable error message>'
-        if self._c_message:
-            # clean up early
-            tree.xmlFree(self._c_message)
-            self._c_message = NULL
-        return self._message
+        with cython.critical_section(self):
+            c_message = self._c_message
+            if c_message is not NULL:
+                size = cstring_h.strlen(c_message)
+                if size > 0 and c_message[size-1] == b'\n':
+                    size -= 1  # strip EOL
+                # cannot use funicode() here because the message may contain
+                # byte encoded file paths etc.
+                try:
+                    message = c_message[:size].decode('utf8')
+                except UnicodeDecodeError:
+                    try:
+                        message = c_message[:size].decode(
+                            'ascii', 'backslashreplace')
+                    except UnicodeDecodeError:
+                        message = '<undecodable error message>'
+                self._message = message
+                # clean up early
+                store_ptr_release(&self._c_message, NULL)
+                tree.xmlFree(c_message)
+            return self._message
 
     @property
     def filename(self):
         """The file path where the report originated, if any.
         """
-        if self._filename is None:
+        cdef xmlChar* c_filename
+        # See '.message'.
+        if load_ptr_acquire(&self._c_filename) is NULL:
+            return self._filename
+        with cython.critical_section(self):
             if self._c_filename is not NULL:
-                self._filename = _decodeFilename(self._c_filename)
-                # clean up early
-                tree.xmlFree(self._c_filename)
-                self._c_filename = NULL
-        return self._filename
+                # Decoding can run Python codecs, during which other threads can enter the
+                # critical section and decode and free the C string.  So, decode a copy of it,
+                # and only the first thread that is done sets the filename.
+                filename8 = <bytes> self._c_filename
+                filename = _decodeFilenameWithLength(_xcstr(filename8), len(filename8))
+                c_filename = self._c_filename
+                if c_filename is not NULL:
+                    self._filename = filename
+                    # clean up early
+                    store_ptr_release(&self._c_filename, NULL)
+                    tree.xmlFree(c_filename)
+            return self._filename
 
     @property
     def path(self):
