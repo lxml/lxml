@@ -773,12 +773,12 @@ cdef class _AttributePredicatePathEvaluator(_PredicatePathEvaluator):
             if self.c_href is not NULL:
                 has_attr = tree.xmlHasNsProp(c_node, self.c_name, self.c_href) is not NULL
             else:
-                has_attr = tree.xmlHasProp(c_node, self.c_name) is not NULL
+                has_attr = tree.xmlHasNsProp(c_node, self.c_name, NULL) is not NULL
         else:
             if self.c_href is not NULL:
                 c_attr_value = tree.xmlGetNsProp(c_node, self.c_name, self.c_href)
             else:
-                c_attr_value = tree.xmlGetProp(c_node, self.c_name)
+                c_attr_value = tree.xmlGetNoNsProp(c_node, self.c_name)
             if c_attr_value is NULL:
                 # FIXME: Might also have been a memory allocation failure.
                 return NULL
