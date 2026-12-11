@@ -127,6 +127,17 @@ class HttpIOTestCase(HelperTestCase):
             else:
                 self.assertTrue(False)
 
+    def test_elementinclude_text_no_network(self):
+        from lxml import ElementInclude
+        handler = HTTPRequestCollector(b'secret')
+        with webserver(handler) as host_url:
+            root = self.etree.fromstring(
+                '<doc xmlns:xi="http://www.w3.org/2001/XInclude">'
+                '<xi:include href="%sTEST" parse="text"/></doc>' % host_url)
+            self.assertRaises(ElementInclude.FatalIncludeError,
+                              ElementInclude.include, root)
+        self.assertEqual([], handler.requests)
+
 
 def test_suite():
     suite = unittest.TestSuite()
