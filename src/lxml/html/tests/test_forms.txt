@@ -220,6 +220,31 @@ textarea_field: 'some text'
 
 >>> ('foo', 'bar') not in tree.forms[0].form_values()
 True
+
+Button inputs and fields inside a disabled fieldset (except those in its
+first legend) are not part of the submitted data, as in a browser:
+
+>>> tree = lxml.html.fromstring('''
+... <html><body>
+...  <form>
+...   <input type="button" name="btn" value="Click">
+...   <input name="a" value="1">
+...   <fieldset disabled>
+...    <legend><input name="in_legend" value="2"></legend>
+...    <input name="in_fieldset" value="3">
+...    <select name="sel"><option selected>x</option></select>
+...    <textarea name="ta">t</textarea>
+...    <fieldset><input name="nested" value="4"></fieldset>
+...   </fieldset>
+...   <fieldset>
+...    <legend><fieldset disabled><input name="deep" value="5"></fieldset></legend>
+...    <input name="b" value="6">
+...   </fieldset>
+...  </form>
+... </body></html>
+... ''')
+>>> tree.forms[0].form_values()
+[('a', '1'), ('in_legend', '2'), ('b', '6')]
 >>> tree = lxml.html.fromstring('''
 ... <html><body>
 ...  <form>
