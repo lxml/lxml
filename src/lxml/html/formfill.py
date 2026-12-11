@@ -15,7 +15,7 @@ class FormNotFound(LookupError):
     Raised when no form can be found
     """
 
-_form_name_xpath = XPath('descendant-or-self::form[name=$name]|descendant-or-self::x:form[name=$name]', namespaces={'x':XHTML_NAMESPACE})
+_form_name_xpath = XPath('descendant-or-self::form[@name=$name]|descendant-or-self::x:form[@name=$name]', namespaces={'x':XHTML_NAMESPACE})
 _label_for_xpath = XPath('//label[@for=$for_id]|//x:label[@for=$for_id]',
                                namespaces={'x':XHTML_NAMESPACE})
 _name_xpath = XPath('descendant-or-self::*[@name=$name]')
@@ -133,7 +133,7 @@ def _find_form(el, form_id=None, form_index=None):
         raise FormNotFound(
             "No forms in page")
     if form_id is not None:
-        form = el.get_element_by_id(form_id)
+        form = el.get_element_by_id(form_id, None)
         if form is not None:
             return form
         forms = _form_name_xpath(el, name=form_id)
@@ -142,7 +142,7 @@ def _find_form(el, form_id=None, form_index=None):
         else:
             raise FormNotFound(
                 "No form with the name or id of %r (forms: %s)"
-                % (id, ', '.join(_find_form_ids(el))))
+                % (form_id, ', '.join(_find_form_ids(el))))
     if form_index is not None:
         forms = _forms_xpath(el)
         try:
