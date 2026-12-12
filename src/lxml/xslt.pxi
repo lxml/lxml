@@ -392,7 +392,7 @@ cdef class XSLT:
         # make a copy of the document as stylesheet parsing modifies it
         doc.lock_read()
         try:
-            c_doc = _copyDocRoot(doc._c_doc, root_node._c_node)
+            c_doc = _copyDocRoot(doc._c_doc, root_node._c_node, doc)
         finally:
             doc.unlock_read()
 
@@ -537,7 +537,7 @@ cdef class XSLT:
         else:
             use_write_lock = input_doc.lock_fakedoc(root_node._c_node)
         try:
-            c_doc = _fakeRootDoc(input_doc._c_doc, root_node._c_node)
+            c_doc = _fakeRootDoc(input_doc, root_node._c_node)
         except:
             if use_write_lock:
                 input_doc.unlock_write()

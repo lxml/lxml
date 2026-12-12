@@ -154,13 +154,11 @@ cdef class _XPathEvaluatorBase:
 
     @cython.final
     cdef void _lock(self) noexcept:
-        if config.ENABLE_THREADING:
-            self._eval_lock.acquire()
+        self._eval_lock.acquire()
 
     @cython.final
     cdef void _unlock(self) noexcept:
-        if config.ENABLE_THREADING:
-            self._eval_lock.release()
+        self._eval_lock.release()
 
     cdef _build_parse_error(self):
         cdef _BaseErrorLog entries
@@ -352,7 +350,7 @@ cdef class XPathDocumentEvaluator(XPathElementEvaluator):
                 use_write_lock = doc.lock_fakedoc(self._element._c_node)
 
             try:
-                c_doc = _fakeRootDoc(doc._c_doc, self._element._c_node)
+                c_doc = _fakeRootDoc(doc, self._element._c_node)
                 try:
                     self._context.registerVariables(_variables)
                     c_path = _xcstr(path)
