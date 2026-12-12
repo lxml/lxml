@@ -57,7 +57,7 @@ cdef class XMLSchema(_Validator):
             root_node = _rootNodeOrRaise(etree)
             doc.lock_read()
             try:
-                c_doc = _copyDocRoot(doc._c_doc, root_node._c_node)
+                c_doc = _copyDocRoot(doc._c_doc, root_node._c_node, doc)
             finally:
                 doc.unlock_read()
             self._doc = _documentFactory(c_doc, doc._parser)
@@ -144,10 +144,15 @@ cdef class XMLSchema(_Validator):
             xmlschema.xmlSchemaSetValidStructuredErrors(
                 valid_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>self._error_log)
 
-            c_doc = _fakeRootDoc(doc._c_doc, root_node._c_node)
-            with nogil:
-                ret = xmlschema.xmlSchemaValidateDoc(valid_ctxt, c_doc)
-            _destroyFakeDoc(doc._c_doc, c_doc)
+            # Validation can add attributes and IDs, which use the names dict.
+            names_dict = doc.lock_dict_owned()
+            try:
+                c_doc = _fakeRootDoc(doc, root_node._c_node)
+                with nogil:
+                    ret = xmlschema.xmlSchemaValidateDoc(valid_ctxt, c_doc)
+                _destroyFakeDoc(doc._c_doc, c_doc)
+            finally:
+                _unlockDictOwned(names_dict)
         finally:
             doc.unlock_fakedoc()
             xmlschema.xmlSchemaFreeValidCtxt(valid_ctxt)

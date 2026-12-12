@@ -49,6 +49,12 @@ Bugs fixed
   when another thread released its last references to elements in the moved subtree.
   Patch by Pierre-Yves Le Borgne.
 
+* GH#594, LP#2175572: Parsing in one thread while another thread created elements with the same
+  parser, or modified, copied or searched one of its documents, could corrupt names or crash,
+  also with the GIL, since both used the parser's shared names dictionary without a common lock.
+  Operations that look up or add names in that dictionary now wait while the parser is parsing.
+  Patch by Pierre-Yves Le Borgne.
+
 * LP#2175570: ``Element.extend()`` with elements from several documents could release
   the target's document lock too early or deadlock with other threads since lxml 7.0.
   Patch by Pierre-Yves Le Borgne.
@@ -56,6 +62,12 @@ Bugs fixed
 * GH#545: ``lxml.html.fill_form()`` now selects the matching ``<option>`` of a single-valued ``<select>``
   instead of setting a ``value`` attribute on the ``<select>`` element.
   Patch by Alex Castillo Gonzalez.
+
+* GH#638: The soupparser resolved character references again although BeautifulSoup
+  had already resolved them.  Text and attribute values that contained an escaped reference
+  lost one level of escaping, and inside ``<style>`` and ``<script>``, where references are not
+  references, the decoded text was serialised unescaped and could inject markup.
+  Patches by Nayana-Naik73.
 
 * Parsing from a file path in the soupparser did not close the file it opened.
 
@@ -108,8 +120,23 @@ Bugs fixed
 * GH#554, GH#610, GH#612, GH#625: Some test portability issues were resolved.
   Patches by Pierre-Louis Peeters and Pierre-Yves Le Borgne.
 
+* LP#2175575: In free-threaded Python, the ID dictionaries of ``parseid()`` and ``XMLDTDID()``
+  read the ID table of the document without its lock, which could crash while other threads
+  changed IDs.  Their first concurrent ``keys()``, ``items()`` or ``len()`` calls, and the first
+  concurrent calls of ``XMLID()``, could also crash.
+  Patch by Pierre-Yves Le Borgne.
+
 Other changes
 -------------
+
+* GH#563: ``lxml.html.tostring()`` no longer removes ``<meta http-equiv="Content-Type">``
+  tags from its output, and the ``include_meta_content_type`` option is deprecated and
+  ignored.  The removal ran a regular expression over the serialised result, which also
+  matched that text in comments and in ``<script>`` and ``<style>`` content, where libxml2
+  writes it unescaped, and then deleted everything up to the next ``>``.  It also never
+  touched the HTML5 ``<meta charset="...">`` equivalent.  Encoding declarations should be
+  set or removed in the tree before serialising instead.
+  Patch by Nayana-Naik73.
 
 * GH#539: The Build on Windows now uses vcpkg.
   Patch by Kagami Sascha Rosylight.
