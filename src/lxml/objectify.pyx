@@ -490,8 +490,10 @@ cdef object _lookupChild(_Element parent, tag):
     c_tag_len = len(<bytes> tag)
     if c_tag_len > limits.INT_MAX:
         return None
+    names_dict = cetree.lock_dict(parent._doc)
     c_tag = tree.xmlDictExists(
         c_node.doc.dict, _xcstr(tag), <int> c_tag_len)
+    cetree.unlock_dict(names_dict)
     if c_tag is NULL:
         return None # not in the hash map => not in the tree
     if ns is None:
@@ -2014,7 +2016,9 @@ cdef int _annotate_element(tree.xmlNode* c_node, _Document doc,
                     typename_utf8 = (<unsigned char*>c_ns.prefix) + b':' + typename_utf8
             c_ns = cetree.findOrBuildNodeNsPrefix(
                 doc, c_node, _XML_SCHEMA_INSTANCE_NS, <unsigned char*>'xsi')
+            names_dict = cetree.lock_dict(doc)
             tree.xmlSetNsProp(c_node, c_ns, <unsigned char*>"type", _xcstr(typename_utf8))
+            cetree.unlock_dict(names_dict)
 
     if annotate_pytype:
         if pytype is None:
@@ -2026,12 +2030,16 @@ cdef int _annotate_element(tree.xmlNode* c_node, _Document doc,
             c_ns = cetree.findOrBuildNodeNsPrefix(
                 doc, c_node, _PYTYPE_NAMESPACE, <unsigned char*>'py')
             pytype_name = cetree.utf8(pytype.name)
+            names_dict = cetree.lock_dict(doc)
             tree.xmlSetNsProp(c_node, c_ns, _PYTYPE_ATTRIBUTE_NAME,
                               _xcstr(pytype_name))
+            cetree.unlock_dict(names_dict)
             if pytype is NoneType:
                 c_ns = cetree.findOrBuildNodeNsPrefix(
                     doc, c_node, _XML_SCHEMA_INSTANCE_NS, <unsigned char*>'xsi')
+                names_dict = cetree.lock_dict(doc)
                 tree.xmlSetNsProp(c_node, c_ns, <unsigned char*>"nil", <unsigned char*>"true")
+                cetree.unlock_dict(names_dict)
 
     return 0
 
