@@ -95,7 +95,7 @@ cdef class Schematron(_Validator):
             root_node = _rootNodeOrRaise(etree)
             doc.lock_read()
             try:
-                self._c_schema_doc = _copyDocRoot(doc._c_doc, root_node._c_node)
+                self._c_schema_doc = _copyDocRoot(doc._c_doc, root_node._c_node, doc)
             finally:
                 doc.unlock_read()
             parser_ctxt = schematron.xmlSchematronNewDocParserCtxt(self._c_schema_doc)
@@ -163,7 +163,7 @@ cdef class Schematron(_Validator):
             # Need a cast here because older libxml2 releases do not use 'const' in the functype.
             schematron.xmlSchematronSetValidStructuredErrors(
                 valid_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>error_log)
-            c_doc = _fakeRootDoc(doc._c_doc, root_node._c_node)
+            c_doc = _fakeRootDoc(doc, root_node._c_node)
             with nogil:
                 ret = schematron.xmlSchematronValidateDoc(valid_ctxt, c_doc)
             _destroyFakeDoc(doc._c_doc, c_doc)

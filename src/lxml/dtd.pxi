@@ -385,15 +385,18 @@ cdef class DTD(_Validator):
         valid_ctxt.userData = NULL
 
         doc.lock_fakedoc()
+        # Validation adds IDs and declarations to hash tables that use the names dict.
+        names_dict = doc.lock_dict_owned()
         try:
             error_log.connect()
             try:
-                c_doc = _fakeRootDoc(doc._c_doc, root_node._c_node)
+                c_doc = _fakeRootDoc(doc, root_node._c_node)
                 ret = dtdvalid.xmlValidateDtd(valid_ctxt, c_doc, self._c_dtd)
                 _destroyFakeDoc(doc._c_doc, c_doc)
             finally:
                 error_log.disconnect()
         finally:
+            _unlockDictOwned(names_dict)
             doc.unlock_fakedoc()
             dtdvalid.xmlFreeValidCtxt(valid_ctxt)
 
