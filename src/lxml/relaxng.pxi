@@ -70,7 +70,7 @@ cdef class RelaxNG(_Validator):
             self._uses_id_types = _check_for_relaxng_id_types(root_node)
             write_locked = doc.lock_fakedoc(root_node._c_node)
             try:
-                fake_c_doc = _fakeRootDoc(doc._c_doc, root_node._c_node)
+                fake_c_doc = _fakeRootDoc(doc, root_node._c_node)
             except:
                 doc.unlock_fakedoc(write_locked)
                 raise
@@ -168,14 +168,19 @@ cdef class RelaxNG(_Validator):
             relaxng.xmlRelaxNGSetValidStructuredErrors(
                 valid_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>self._error_log)
             _connectGenericErrorLog(self._error_log, xmlerror.XML_FROM_RELAXNGV)
-            c_doc = _fakeRootDoc(doc._c_doc, root_node._c_node)
-            if uses_id_types:
-                c_refs = _replaceIdRefTable(doc._c_doc, NULL)
-            with nogil:
-                ret = relaxng.xmlRelaxNGValidateDoc(valid_ctxt, c_doc)
-            if uses_id_types:
-                _freeIdRefTable(_replaceIdRefTable(doc._c_doc, c_refs))
-            _destroyFakeDoc(doc._c_doc, c_doc)
+            # Validation can add IDs, which libxml2 < 2.13 adds to the names dict.
+            names_dict = doc.lock_dict_owned()
+            try:
+                c_doc = _fakeRootDoc(doc, root_node._c_node)
+                if uses_id_types:
+                    c_refs = _replaceIdRefTable(doc._c_doc, NULL)
+                with nogil:
+                    ret = relaxng.xmlRelaxNGValidateDoc(valid_ctxt, c_doc)
+                if uses_id_types:
+                    _freeIdRefTable(_replaceIdRefTable(doc._c_doc, c_refs))
+                _destroyFakeDoc(doc._c_doc, c_doc)
+            finally:
+                _unlockDictOwned(names_dict)
         finally:
             doc.unlock_fakedoc(write_locked)
             _connectGenericErrorLog(None)

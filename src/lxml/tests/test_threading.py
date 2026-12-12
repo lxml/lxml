@@ -3,8 +3,10 @@ Tests for thread usage in lxml.etree.
 """
 
 
+import os
 import re
 import sys
+import tempfile
 import unittest
 import threading
 from queue import Queue, Empty
@@ -22,18 +24,15 @@ class ThreadingTestCase(HelperTestCase):
         thread.join()
 
     def _run_threads(self, count, func, main_func=None):
-        sync = threading.Event()
+        # No timeout: starting threads can take long on a busy machine.
+        sync = threading.Barrier(count + (main_func is not None))
         lock = threading.Lock()
         counter = dict(started=0, finished=0, failed=0)
 
         def sync_start(func):
             with lock:
-                started = counter['started'] + 1
-                counter['started'] = started
-            if started < count + (main_func is not None):
-                sync.wait(4)  # wait until the other threads have started up
-                assert sync.is_set()
-            sync.set()  # all waiting => go!
+                counter['started'] += 1
+            sync.wait()  # wait until the other threads have started up
             try:
                 func()
             except:
@@ -45,8 +44,15 @@ class ThreadingTestCase(HelperTestCase):
                     counter['finished'] += 1
 
         threads = [threading.Thread(target=sync_start, args=(func,)) for _ in range(count)]
-        for thread in threads:
-            thread.start()
+        for i, thread in enumerate(threads):
+            try:
+                thread.start()
+            except BaseException:
+                # Let the started threads fail instead of waiting for the others forever.
+                sync.abort()
+                for started_thread in threads[:i]:
+                    started_thread.join()
+                raise
         if main_func is not None:
             sync_start(main_func)
         for thread in threads:
@@ -270,6 +276,102 @@ class ThreadingTestCase(HelperTestCase):
         self.assertEqual(b'<root class="xyz"/>',
                           tostring(result[0]))
 
+    def test_thread_xslt_extension_with_waiting_writer(self):
+        # Another thread starts to wait for the lock of the input's parser while an extension
+        # function runs.  Its wait must let the extension function return, also where lxml
+        # does not release the GIL around calls into libxml2 and libxslt (PyPy).
+        XML = self.etree.XML
+        other = XML('<other/>')  # same parser (and lock) as the input document
+        writer_started = threading.Event()
+        threads = []
+
+        def write():
+            writer_started.set()
+            other.set('written', 'yes')  # waits for the transformation
+
+        def start_writer(context):
+            thread = threading.Thread(target=write)
+            threads.append(thread)
+            thread.start()
+            writer_started.wait()
+            return 'ok'
+
+        transform = self.etree.XSLT(XML(b'''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:test="testns">
+  <xsl:output method="text"/>
+  <xsl:template match="/"><xsl:value-of select="test:start-writer()"/></xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'start-writer'): start_writer})
+
+        try:
+            result = str(transform(XML('<a/>')))
+        finally:
+            for thread in threads:
+                thread.join()
+        self.assertEqual('ok', result)
+        self.assertEqual('yes', other.get('written'))
+
+    def test_thread_xpath_extension_with_waiting_reader(self):
+        # Same for a thread that starts to wait for the document while an XPath extension
+        # function runs, which holds the write lock of the document.
+        root = self.etree.XML('<root><child/></root>')
+        reader_started = threading.Event()
+        threads = []
+        result = []
+
+        def read():
+            reader_started.set()
+            result.append(root[0].tag)  # waits for the XPath evaluation
+
+        def start_reader(context):
+            thread = threading.Thread(target=read)
+            threads.append(thread)
+            thread.start()
+            reader_started.wait()
+            return 'ok'
+
+        try:
+            self.assertEqual('ok', root.xpath(
+                'test:start-reader()', namespaces={'test': 'testns'},
+                extensions={('testns', 'start-reader'): start_reader}))
+        finally:
+            for thread in threads:
+                thread.join()
+        self.assertEqual(['child'], result)
+
+    def test_thread_write_after_xpath_extension_with_waiting_readers(self):
+        # Two threads start to wait for the document while an XPath extension function runs.
+        # The evaluating thread modifies the document right afterwards, before both readers
+        # could continue, and waits for them, which must let them run (PyPy).
+        root = self.etree.XML('<root><child/></root>')
+        readers_started = [threading.Event() for _ in range(2)]
+        threads = []
+        result = []
+
+        def read(started):
+            started.set()
+            result.append(root[0].tag)  # waits for the XPath evaluation
+
+        def start_readers(context):
+            for started in readers_started:
+                thread = threading.Thread(target=read, args=(started,))
+                threads.append(thread)
+                thread.start()
+            for started in readers_started:
+                started.wait()
+            return 'ok'
+
+        try:
+            self.assertEqual('ok', root.xpath(
+                'test:start-readers()', namespaces={'test': 'testns'},
+                extensions={('testns', 'start-readers'): start_readers}))
+            root.set('written', 'yes')
+        finally:
+            for thread in threads:
+                thread.join()
+        self.assertEqual(['child', 'child'], result)
+        self.assertEqual('yes', root.get('written'))
+
     def test_thread_create_xslt(self):
         XML = self.etree.XML
         tostring = self.etree.tostring
@@ -427,7 +529,66 @@ class ThreadingTestCase(HelperTestCase):
         # then, additionally include the main thread (and its parent dict)
         self._run_threads(10, testrun, main_func=testrun)
 
-    @unittest.skipIf(IS_PYPY, "currently crashes PyPy")
+    def test_concurrent_iddict_while_ids_change(self):
+        # Threads use a shared ID dictionary while the main thread adds and removes
+        # ID attributes, which changes the ID table of the document.
+        root, ids = self.etree.XMLDTDID(
+            '<!DOCTYPE r [<!ATTLIST e id ID #IMPLIED>]><r>' +
+            ''.join(f'<e id="i{k}">t{k}</e>' for k in range(40)) + '</r>')
+
+        def change_ids():
+            for k in range(500):
+                element = self.etree.SubElement(root, 'e', id=f'n{k}')
+                del element.attrib['id']
+
+        def use_ids():
+            for k in range(500):
+                key = f'i{k % 40}'
+                self.assertIn(key, ids)
+                self.assertEqual(key, ids[key].get('id'))
+                if k % 10 == 0:
+                    # Snapshots, shared or new, which contain at least the parsed IDs.
+                    snapshot = ids if k % 100 == 0 else ids.copy()
+                    self.assertGreaterEqual(len(snapshot), 40)
+                    self.assertGreaterEqual(len(snapshot.items()), 40)
+
+        self._run_threads(8, use_ids, main_func=change_ids)
+
+    def test_concurrent_iddict_first_items(self):
+        # Two threads list the items of a new ID dictionary at the same time, so both
+        # build the item list.  Both must then use the same list (the first one built).
+        both_building = threading.Barrier(2)
+        first_done = threading.Event()
+        role = threading.local()
+
+        class PauseWhileBuilding(self.etree.CustomElementClassLookup):
+            def lookup(self, node_type, document, namespace, name):
+                # Called for the ID element while the dictionary builds the list.
+                if getattr(role, 'name', None) is not None:
+                    both_building.wait()
+                    if role.name == 'second':
+                        first_done.wait()
+                    role.name = None
+                return None
+
+        parser = self.etree.XMLParser()
+        parser.set_element_class_lookup(PauseWhileBuilding())
+        root, ids = self.etree.XMLDTDID(
+            '<!DOCTYPE r [<!ATTLIST e id ID #IMPLIED>]><r><e id="a"/></r>', parser)
+        items = {}
+
+        def list_items(name):
+            role.name = name
+            items[name] = list(ids.iteritems())
+            if name == 'first':
+                first_done.set()
+
+        # 'first' runs in a new thread, 'second' in the main thread.
+        self._run_threads(1, lambda: list_items('first'),
+                          main_func=lambda: list_items('second'))
+        self.assertIs(items['first'][0], items['second'][0])
+        self.assertIs(items['first'][0], ids.items()[0])
+
     def test_concurrent_proxies(self):
         XML = self.etree.XML
         root = XML(b'<root><a>A</a><b xmlns="test">B</b><c/></root>')
@@ -515,6 +676,273 @@ class ThreadingTestCase(HelperTestCase):
                 el = root[i % child_count]
                 del el
         self._run_threads(10, testrun)
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), "needs os.mkfifo()")
+    def test_parse_file_written_by_thread(self):
+        # The parser releases the GIL while libxml2 waits for its input,
+        # so that another Python thread can write it.
+        xml = b'<root><a>A</a><b>B</b></root>'
+        with tempfile.TemporaryDirectory() as temp_dir:
+            fifo_path = os.path.join(temp_dir, 'input.xml')
+            os.mkfifo(fifo_path)
+
+            def write_document():
+                with open(fifo_path, 'wb') as f:
+                    f.write(xml)
+
+            writer = threading.Thread(target=write_document)
+            writer.start()
+            try:
+                tree = self.etree.parse(fifo_path)
+            finally:
+                # Let the writer finish if the parser did not open the pipe.
+                os.close(os.open(fifo_path, os.O_RDONLY | os.O_NONBLOCK))
+                writer.join()
+        self.assertEqual(xml, self.etree.tostring(tree))
+
+    # Parsing adds names to the names dict of the parser, which all documents
+    # of the parser share.  Operations on them that look up or add names in the
+    # dict must wait for a parse that runs in another thread.
+
+    def _run_during_parse(self, operation, prepare=None, **parser_options):
+        """Parse with a parser that has a Python parser target, and start
+        operation(parser, doc) in another thread when the target receives the
+        first element.  'doc' is a document of the parser, which shares its
+        names dict.  The target then checks for each further element that the
+        operation did not finish before the parser.
+        Returns the result of the operation.
+        """
+        element_count = 10000
+        started = threading.Event()
+        finished = threading.Event()
+        result = []
+        finished_during_parse = []
+
+        def run_operation():
+            started.set()
+            result.append(operation(parser, doc))
+            finished.set()
+
+        thread = threading.Thread(target=run_operation)
+
+        class Target:
+            count = 0
+
+            def start(self, tag, attrib):
+                if not self.count:
+                    thread.start()
+                    started.wait()
+                elif finished.is_set() and not finished_during_parse:
+                    finished_during_parse.append(self.count)
+                self.count += 1
+
+            def close(self):
+                return self.count
+
+        parser = self.etree.XMLParser(target=Target(), **parser_options)
+        doc = parser.makeelement('root')
+        self.etree.SubElement(doc, 'a')
+        self.etree.SubElement(doc, 'b', x='i1')
+        if prepare is not None:
+            prepare(doc)
+        xml = ''.join(f'<new{i}/>' for i in range(element_count))
+        count = self.etree.fromstring(f'<parsed>{xml}</parsed>', parser)
+        thread.join()
+        # the elements that the target received after the operation finished
+        self.assertEqual([], finished_during_parse)
+        self.assertTrue(finished.is_set())
+        self.assertEqual(element_count + 1, count)
+        return result[0]
+
+    def test_set_attribute_waits_for_parse(self):
+        def operation(parser, doc):
+            doc.set('new-attribute', 'value')
+            return doc
+
+        doc = self._run_during_parse(operation)
+        self.assertEqual('value', doc.get('new-attribute'))
+
+    def test_makeelement_waits_for_parse(self):
+        def operation(parser, doc):
+            return parser.makeelement('new-element', {'new-attr': 'value'})
+
+        el = self._run_during_parse(operation)
+        self.assertEqual('new-element', el.tag)
+        self.assertEqual('value', el.get('new-attr'))
+
+    def test_subelement_waits_for_parse(self):
+        def operation(parser, doc):
+            return self.etree.SubElement(doc, 'new-child', {'new-attr': 'v'})
+
+        el = self._run_during_parse(operation)
+        self.assertEqual('new-child', el.tag)
+        self.assertEqual('v', el.get('new-attr'))
+        self.assertEqual(['a', 'b', 'new-child'],
+                         [child.tag for child in el.getparent()])
+
+    def test_rename_waits_for_parse(self):
+        def operation(parser, doc):
+            doc[0].tag = 'renamed'
+            return doc
+
+        doc = self._run_during_parse(operation)
+        self.assertEqual(['renamed', 'b'], [child.tag for child in doc])
+
+    def test_deepcopy_waits_for_parse(self):
+        import copy
+
+        def operation(parser, doc):
+            return copy.deepcopy(doc)
+
+        copied = self._run_during_parse(operation)
+        self.assertEqual(b'<root><a/><b x="i1"/></root>',
+                         self.etree.tostring(copied))
+
+    def test_tag_lookup_waits_for_parse(self):
+        def operation(parser, doc):
+            return [el.tag for el in doc.iter('b', 'not-in-the-document')]
+
+        self.assertEqual(['b'], self._run_during_parse(operation))
+
+    def test_move_from_other_parser_waits_for_parse(self):
+        def operation(parser, doc):
+            other = self.etree.fromstring(
+                '<moved new-attr="v"><new-child/></moved>',
+                self.etree.XMLParser())
+            doc.append(other)
+            return doc
+
+        doc = self._run_during_parse(operation)
+        self.assertEqual(
+            b'<root><a/><b x="i1"/>'
+            b'<moved new-attr="v"><new-child/></moved></root>',
+            self.etree.tostring(doc))
+        self.assertEqual(['moved'], [el.tag for el in doc.iter('moved')])
+
+    def test_xinclude_waits_for_parse(self):
+        # XInclude parses the included document with the dict of the document.
+        class Resolver(self.etree.Resolver):
+            def resolve(self, url, pubid, context):
+                return self.resolve_string(
+                    '<new-included new-attr="value"/>', context)
+
+        def prepare(doc):
+            self.etree.SubElement(
+                doc, '{http://www.w3.org/2001/XInclude}include', href='new')
+            doc.getroottree().parser.resolvers.add(Resolver())
+
+        def operation(parser, doc):
+            doc.getroottree().xinclude()
+            return doc
+
+        doc = self._run_during_parse(operation, prepare)
+        self.assertEqual(['a', 'b', 'new-included'], [el.tag for el in doc])
+        self.assertEqual('value', doc[-1].get('new-attr'))
+
+    def test_dtd_validation_waits_for_parse(self):
+        dtd = self.etree.DTD(BytesIO(
+            b'<!ELEMENT root (a, b)><!ELEMENT a EMPTY><!ELEMENT b EMPTY>'
+            b'<!ATTLIST b x ID #REQUIRED>'))
+
+        def operation(parser, doc):
+            return dtd.validate(doc)
+
+        self.assertTrue(self._run_during_parse(operation))
+
+    def test_feed_parser_releases_names_dict_between_feeds(self):
+        # The feed parser uses the dict of its documents only during feed() and
+        # close(), so that other threads can use it in between.
+        parser = self.etree.XMLParser()
+        parser.feed('<root/>')
+        doc = parser.close()
+        parser.feed('<parsed><a/>')
+
+        def run_operation():
+            doc.set('new-attribute', 'value')
+            self.etree.SubElement(doc, 'new-child')
+
+        thread = threading.Thread(target=run_operation)
+        thread.start()
+        thread.join()
+        parser.feed('<b/></parsed>')
+        root = parser.close()
+        self.assertEqual('value', doc.get('new-attribute'))
+        self.assertEqual(['new-child'], [el.tag for el in doc])
+        self.assertEqual(['a', 'b'], [el.tag for el in root])
+
+    def test_resolver_waits_for_names_dict_user(self):
+        # Resolvers can wait for threads that use the names dict.
+        parser = self.etree.XMLParser(resolve_entities=True)
+        doc = self.etree.fromstring('<root/>', parser)
+
+        def run_operation():
+            doc.set('new-attribute', 'value')
+
+        class Resolver(self.etree.Resolver):
+            def resolve(self, url, pubid, context):
+                thread = threading.Thread(target=run_operation)
+                thread.start()
+                thread.join()
+                return self.resolve_string('<resolved/>', context)
+
+        parser.resolvers.add(Resolver())
+        root = self.etree.fromstring(
+            '<!DOCTYPE parsed [<!ENTITY e SYSTEM "e">]><parsed>&e;</parsed>',
+            parser)
+        self.assertEqual('resolved', root[0].tag)
+        self.assertEqual('value', doc.get('new-attribute'))
+
+    def test_file_like_waits_for_names_dict_user(self):
+        # File-like objects can wait for threads that use the names dict.
+        parser = self.etree.XMLParser()
+        doc = self.etree.fromstring('<root/>', parser)
+        chunks = [b'<parsed>', b'<new-element/>', b'</parsed>']
+
+        def run_operation():
+            doc.set('new-attribute', 'value')
+
+        class Source:
+            def read(self, size):
+                thread = threading.Thread(target=run_operation)
+                thread.start()
+                thread.join()
+                return chunks.pop(0) if chunks else b''
+
+        root = self.etree.parse(Source(), parser).getroot()
+        self.assertEqual('new-element', root[0].tag)
+        self.assertEqual('value', doc.get('new-attribute'))
+
+    def test_parser_callbacks_use_names_dict(self):
+        # Callbacks during parsing can use the names dict without waiting.
+        import copy
+        etree = self.etree
+        parser = etree.XMLParser(resolve_entities=True)
+        doc = etree.fromstring('<root><a/></root>', parser)
+        results = []
+
+        class Resolver(etree.Resolver):
+            def resolve(self, url, pubid, context):
+                doc.set('new-attr', 'value')
+                el = parser.makeelement('new-element', {'new-attr': 'value'})
+                etree.SubElement(el, 'new-child')
+                doc.append(el)
+                doc[0].tag = 'renamed'
+                results.append(copy.deepcopy(doc))
+                results.append(
+                    [el.tag for el in doc.iter('new-child', 'not-there')])
+                return self.resolve_string('<resolved/>', context)
+
+        parser.resolvers.add(Resolver())
+        root = etree.fromstring(
+            '<!DOCTYPE parsed [<!ENTITY e SYSTEM "e">]><parsed>&e;</parsed>',
+            parser)
+        self.assertEqual('resolved', root[0].tag)
+        expected = (b'<root new-attr="value"><renamed/>'
+                    b'<new-element new-attr="value"><new-child/>'
+                    b'</new-element></root>')
+        self.assertEqual(expected, etree.tostring(doc))
+        self.assertEqual(expected, etree.tostring(results[0]))
+        self.assertEqual(['new-child'], results[1])
 
 
 class ThreadPipelineTestCase(HelperTestCase):
@@ -639,7 +1067,8 @@ class ThreadPipelineTestCase(HelperTestCase):
             last.start()
         return in_queue, start, last
 
-    @unittest.skipIf(IS_PYPY, "currently crashes PyPy")
+    @unittest.skipIf(IS_PYPY and sys.pypy_version_info < (8, 1, 1),
+                     "extend() fails with a SystemError on PyPy before 8.1.1")
     def test_thread_pipeline_thread_parse(self):
         item_count = self.item_count
         xml = self.xml.replace(b'thread', b'THREAD')  # use fresh tag names
@@ -674,7 +1103,8 @@ class ThreadPipelineTestCase(HelperTestCase):
         for i, result in enumerate(results[1:]):
             self.assertEqual(comparison, result)
 
-    @unittest.skipIf(IS_PYPY, "currently crashes PyPy")
+    @unittest.skipIf(IS_PYPY and sys.pypy_version_info < (8, 1, 1),
+                     "extend() fails with a SystemError on PyPy before 8.1.1")
     def test_thread_pipeline_global_parse(self):
         item_count = self.item_count
         xml = self.xml.replace(b'thread', b'GLOBAL')  # use fresh tag names
