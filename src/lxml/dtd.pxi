@@ -381,10 +381,13 @@ cdef class DTD(_Validator):
         # xmlValidateDtd() modifies the document (its DTD pointers and ID/IDREF tables),
         # and validating an element other than the root element changes the tree temporarily.
         doc.lock_write()
+        # Validation adds IDs and declarations to hash tables that use the names dict.
+        names_dict = doc.lock_dict_owned()
         try:
             with self._error_log:
                 ret = _validateDtdKeepingIds(valid_ctxt, doc._c_doc, root_node._c_node, self._c_dtd)
         finally:
+            _unlockDictOwned(names_dict)
             doc.unlock_write()
             dtdvalid.xmlFreeValidCtxt(valid_ctxt)
 
