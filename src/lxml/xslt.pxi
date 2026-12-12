@@ -608,7 +608,7 @@ cdef class XSLT:
         else:
             input_doc.lock_fakedoc()
         try:
-            c_doc = _fakeRootDoc(input_doc._c_doc, root_node._c_node)
+            c_doc = _fakeRootDoc(input_doc, root_node._c_node)
         except:
             if use_write_lock:
                 input_doc.unlock_write()
