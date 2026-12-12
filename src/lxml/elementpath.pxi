@@ -253,17 +253,22 @@ cdef class _MultiTagMatcher:
         """
         Look up the tag names in the doc dict to enable string pointer comparisons.
         """
+        cdef size_t dict_size
         same_doc = doc is self._cached_doc
         if same_doc and self._all_tags_in_dict:
             # All tags were already found in the document dict => dict growth is irrelevant.
             return 0
 
-        cdef size_t dict_size = tree.xmlDictSize(doc._c_doc.dict)
-        if same_doc and dict_size == self._cached_doc_dict_size:
-            # doc and dict didn't change => names are already cached.
-            return 0
+        names_dict = doc.lock_dict()
+        try:
+            dict_size = tree.xmlDictSize(doc._c_doc.dict)
+            if same_doc and dict_size == self._cached_doc_dict_size:
+                # doc and dict didn't change => names are already cached.
+                return 0
 
-        self._cacheTags(doc, force_into_dict)
+            self._cacheTags(doc, force_into_dict)
+        finally:
+            _unlockDict(names_dict)
         self._cached_doc = doc
         self._cached_doc_dict_size = dict_size
         return 0
@@ -525,13 +530,6 @@ cdef class _PathEvaluator:
         """
         pass
 
-    cdef xmlNode* reset_nodeset(self):
-        """Inform the evaluator that the processing of a nodeset has ended.
-        May returns an xmlNode* if one is left for processing.
-        Otherwise, returns NULL.
-        """
-        return NULL
-
     cdef xmlNode* first_node(self, xmlNode* c_node):
         """Find the first node matched by this evaluator.
         `c_node` is the node that was matched by the previous evaluator in the path.
@@ -682,7 +680,7 @@ cdef class _ParentPathEvaluator(_PathEvaluator):
 @cython.internal
 cdef class _IndexPathEvaluator(_PathEvaluator):
     """Evaluator for index path expressions."""
-    cdef Py_ssize_t index, _counter
+    cdef Py_ssize_t index
 
     def __cinit__(self, Py_ssize_t index):
         self.index = index  # 0-based
@@ -690,18 +688,8 @@ cdef class _IndexPathEvaluator(_PathEvaluator):
     def __repr__(self):
         return f"[{self.index}]"
 
-    cdef _IndexPathEvaluator copy(self):
-        return <_IndexPathEvaluator> _IndexPathEvaluator.__new__(
-            _IndexPathEvaluator, self.index)
-
-    cdef xmlNode* reset_nodeset(self):
-        self._counter = 0
-        return NULL
-
     cdef xmlNode* first_node(self, xmlNode* c_node):
-        cdef Py_ssize_t current = self._counter
-        self._counter = current + 1
-        return c_node if current == self.index else NULL
+        return c_node if _sameTagSiblingCount(c_node, self.index, _previousElement) == self.index else NULL
 
     cdef xmlNode* next_node(self, xmlNode* c_node):
         return NULL
@@ -711,44 +699,37 @@ cdef class _IndexPathEvaluator(_PathEvaluator):
 @cython.internal
 cdef class _NegIndexPathEvaluator(_PathEvaluator):
     """Evaluator for backwards index path expressions."""
-    cdef Py_ssize_t index, _counter
-    cdef xmlNode** node_window
+    cdef Py_ssize_t index
 
     def __cinit__(self, Py_ssize_t c_index):
         if c_index >= 0:
             raise ValueError(f"negative index must be < 0, got {c_index}")
-        c_index = -c_index
-        self.index = c_index  # 1-based for modulus
-        self.node_window = <xmlNode**> python.lxml_malloc(c_index, sizeof(xmlNode*))
-        if self.node_window is NULL:
-            raise MemoryError()
-
-    def __dealloc__(self):
-        python.lxml_free(self.node_window)
-        self.node_window = NULL
+        self.index = -c_index - 1  # 0-based from the end
 
     def __repr__(self):
-        return "[last()]" if self.index == 1 else f"[last()-{self.index-1}]"
-
-    cdef _NegIndexPathEvaluator copy(self):
-        return <_NegIndexPathEvaluator> _NegIndexPathEvaluator.__new__(
-            _NegIndexPathEvaluator, -self.index)
-
-    cdef xmlNode* reset_nodeset(self):
-        cdef xmlNode* last_match = NULL
-        if self._counter >= self.index:
-            # Counter points at the oldest entry, one after the newest.
-            last_match = self.node_window[self._counter % self.index]
-        self._counter = 0
-        return last_match
+        return "[last()]" if self.index == 0 else f"[last()-{self.index}]"
 
     cdef xmlNode* first_node(self, xmlNode* c_node):
-        self.node_window[self._counter % self.index] = c_node
-        self._counter += 1
-        return NULL
+        return c_node if _sameTagSiblingCount(c_node, self.index, _nextElement) == self.index else NULL
 
     cdef xmlNode* next_node(self, xmlNode* c_node):
         return NULL
+
+
+cdef Py_ssize_t _sameTagSiblingCount(xmlNode* c_node, Py_ssize_t limit, xmlNode* (*next_element)(xmlNode*) noexcept) noexcept:
+    """Count the preceding (or following) siblings with the same tag as c_node,
+    like ElementTree does for its positions.  Stops counting after 'limit'.
+    """
+    cdef Py_ssize_t count = 0
+    c_href = _getNs(c_node)
+    if c_href is NULL:
+        c_href = <const_xmlChar*> b""
+    c_sibling = next_element(c_node)
+    while c_sibling is not NULL and count <= limit:
+        if _tagMatches(c_sibling, c_href, c_node.name):
+            count += 1
+        c_sibling = next_element(c_sibling)
+    return count
 
 
 @cython.internal
@@ -855,7 +836,7 @@ cdef class _TextPredicatePathEvaluator(_PredicatePathEvaluator):
         return f"[. = {self.text.decode('utf8') if self.text else ''!r}]"
 
     cdef xmlNode* first_node(self, xmlNode* c_node):
-        has_text = _node_has_text(c_node, self.text, self.c_text)
+        has_text = _node_has_text(c_node, self.c_text)
         if self.negated:
             has_text = not has_text
         return c_node if has_text else NULL
@@ -901,7 +882,7 @@ cdef class _ChildTextPredicatePathEvaluator(_PredicatePathEvaluator):
             if c_child is NULL:
                 return NULL
             if self._matcher.matches(c_child):
-                has_text = _node_has_text(c_child, self.text, self.c_text)
+                has_text = _node_has_text(c_child, self.c_text)
                 if self.negated:
                     has_text = not has_text
                 if has_text:
@@ -909,35 +890,70 @@ cdef class _ChildTextPredicatePathEvaluator(_PredicatePathEvaluator):
             c_child = c_child.next
 
 
-cdef bint _node_has_text(xmlNode* c_node, bytes text, const_xmlChar* c_text):
-    cdef const_xmlChar* c_node_text = NULL
-    cdef size_t scount = 0
-
-    c_text_node = c_first_text_node = _textNodeOrSkip(c_node.children)
-    while c_text_node is not NULL:
-        if c_text_node.content[0] != c'\0':
-            c_node_text = c_text_node.content
-        scount += 1
-        c_child = c_text_node.next  # skip over known text nodes
-        c_text_node = _textNodeOrSkip(c_text_node.next)
-
-    # handle quick cases first
-    if c_node_text is NULL:
-        return c_text is NULL
+cdef bint _node_has_text(xmlNode* c_node, const_xmlChar* c_text) noexcept:
+    cdef xmlNode* c_child = c_node.children
+    cdef int c_expansions = _MAX_ENTITY_EXPANSIONS
     if c_text is NULL:
-        return False
-    if scount == 1:
-        return tree.xmlStrEqual(c_node_text, c_text)
+        c_text = <const_xmlChar*> b""
+    if c_child is not NULL and c_child.next is NULL and (
+            c_child.type == tree.XML_TEXT_NODE or c_child.type == tree.XML_CDATA_SECTION_NODE):
+        return tree.xmlStrEqual(c_child.content, c_text)
+    c_text = _match_text_content(c_node, c_text, 0, &c_expansions)
+    return c_text is not NULL and c_text[0] == c'\0'
 
-    # Collecting multiple text nodes is costly either way, so let's not optimise it much.
-    result = b''
-    c_text_node = c_first_text_node
-    while c_text_node is not NULL:
-        result += <unsigned char*> c_text_node.content
-        if len(result) > len(text):
-            return False
-        c_text_node = _textNodeOrSkip(c_text_node.next)
-    return result == text
+
+cdef enum:
+    _MAX_ENTITY_DEPTH = 10
+    # Bounds the work for entities that expand to nothing, which consume none of the search text.
+    _MAX_ENTITY_EXPANSIONS = 1000
+
+
+cdef const_xmlChar* _match_text_content(xmlNode* c_parent, const_xmlChar* c_text,
+                                        int depth, int* c_expansions) noexcept:
+    """Match the text of the subtree (as ElementTree's itertext()) against the start of 'c_text',
+    walking the tree like libxml2's xmlBufGetChildContent() to fail on the first mismatch.
+    Returns the rest of 'c_text', or NULL if it does not match.
+    """
+    cdef xmlNode* c_child = c_parent.children
+    while c_child is not NULL:
+        if c_child.type == tree.XML_TEXT_NODE or c_child.type == tree.XML_CDATA_SECTION_NODE:
+            c_text = _match_chunk(c_child.content, c_text)
+        elif c_child.type == tree.XML_ENTITY_REF_NODE:
+            c_text = _match_entity_text(c_child, c_text, depth, c_expansions)
+        elif c_child.type == tree.XML_ELEMENT_NODE and c_child.children is not NULL:
+            c_child = c_child.children
+            continue
+        if c_text is NULL:
+            return NULL
+        while c_child.next is NULL:
+            c_child = c_child.parent
+            if c_child is c_parent:
+                return c_text
+        c_child = c_child.next
+    return c_text
+
+
+cdef const_xmlChar* _match_entity_text(xmlNode* c_ref, const_xmlChar* c_text,
+                                       int depth, int* c_expansions) noexcept:
+    """Match the text of an entity reference without expanding it in the tree.
+    Unknown, recursive or overly deep and large expansions do not match.
+    """
+    cdef tree.xmlEntity* c_entity = <tree.xmlEntity*> c_ref.children
+    if c_entity is NULL or depth >= _MAX_ENTITY_DEPTH or c_expansions[0] <= 0:
+        return NULL
+    c_expansions[0] -= 1
+    if c_entity.etype == tree.XML_INTERNAL_PREDEFINED_ENTITY:
+        return _match_chunk(c_entity.content, c_text)
+    return _match_text_content(<xmlNode*> c_entity, c_text, depth + 1, c_expansions)
+
+
+cdef inline const_xmlChar* _match_chunk(const_xmlChar* c_chunk, const_xmlChar* c_text) noexcept:
+    while c_chunk[0] != c'\0':
+        if c_chunk[0] != c_text[0]:
+            return NULL
+        c_chunk += 1
+        c_text += 1
+    return c_text
 
 
 cdef _prepare_path_descendant(token):
@@ -1158,16 +1174,6 @@ def _evaluate_path(path_selectors: list[_PathEvaluator], start_element: _Element
                 c_next = selector.first_node(c_node)
             else:
                 c_next = selector.next_node(c_node)
-
-            if c_next is NULL and i < end_of_path:
-                # Reset nodeset context when leaving it.
-                c_next = (<_PathEvaluator> path_selectors[i+1]).reset_nodeset()
-                if c_next is not NULL:
-                    # Continue with late nodeset result from negative indexing.
-                    c_node_stack[i] = NULL  # exhausted
-                    i += 1
-                    c_node_stack[i] = NULL  # exhausted after c_next (may write to index "end_of_path")
-                    next_first = i + 1
 
             if c_next is NULL:
                 # backtrack

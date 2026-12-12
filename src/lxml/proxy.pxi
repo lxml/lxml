@@ -84,8 +84,8 @@ cdef inline int _unregisterProxy(_Element proxy) except -1:
 ################################################################################
 # temporarily make a node the root node of its document
 
-cdef xmlDoc* _fakeRootDoc(xmlDoc* c_base_doc, xmlNode* c_node) except NULL:
-    return _plainFakeRootDoc(c_base_doc, c_node, 1)
+cdef xmlDoc* _fakeRootDoc(_Document base_doc, xmlNode* c_node) except NULL:
+    return _plainFakeRootDoc(base_doc, c_node, 1)
 
 cdef inline xmlNode* _originalNode(xmlNode* c_node) noexcept nogil:
     # The root element of a fake root document only exists while the document is in use,
@@ -97,7 +97,7 @@ cdef inline xmlNode* _originalNode(xmlNode* c_node) noexcept nogil:
         return <xmlNode*> c_node.doc._private
     return c_node
 
-cdef xmlDoc* _plainFakeRootDoc(xmlDoc* c_base_doc, xmlNode* c_node,
+cdef xmlDoc* _plainFakeRootDoc(_Document base_doc, xmlNode* c_node,
                                bint with_siblings) except NULL:
     # build a temporary document that has the given node as root node
     # note that copy and original must not be modified during its lifetime!!
@@ -106,6 +106,7 @@ cdef xmlDoc* _plainFakeRootDoc(xmlDoc* c_base_doc, xmlNode* c_node,
     cdef xmlNode* c_root
     cdef xmlNode* c_new_root
     cdef xmlDoc*  c_doc
+    cdef xmlDoc* c_base_doc = base_doc._c_doc
     if with_siblings or (c_node.prev is NULL and c_node.next is NULL):
         c_root = tree.xmlDocGetRootElement(c_base_doc)
         if c_root is c_node:
@@ -113,7 +114,10 @@ cdef xmlDoc* _plainFakeRootDoc(xmlDoc* c_base_doc, xmlNode* c_node,
             return c_base_doc
 
     c_doc  = _copyDoc(c_base_doc, 0)                   # non recursive!
+    # The copy uses the names dict of the base document.
+    names_dict = base_doc.lock_dict()
     c_new_root = tree.xmlDocCopyNode(c_node, c_doc, 2) if c_doc is not NULL else NULL # non recursive!
+    _unlockDict(names_dict)
     if c_new_root is NULL:
         raise MemoryError()
     tree.xmlDocSetRootElement(c_doc, c_new_root)
@@ -202,29 +206,46 @@ cdef int attemptDeallocation(xmlNode* c_node) noexcept:
 cdef xmlNode* getDeallocationTop(xmlNode* c_node) noexcept:
     """Return the left-most sibling at the top of the tree that can be deallocated, or NULL.
     """
+    cdef xmlNode* c_start_node
+    cdef xmlNode* c_neighbour
     cdef xmlNode* c_next
     #print "trying to do deallocating:", c_node.type
     if hasProxy(c_node):
         #print "Not freeing: proxies still exist"
         return NULL
 
-    while c_node.parent is not NULL:
-        c_node = c_node.parent
-        #print "checking:", c_current.type
-        if c_node.type == tree.XML_DOCUMENT_NODE or \
-               c_node.type == tree.XML_HTML_DOCUMENT_NODE:
-            #print "not freeing: still in doc"
-            return NULL
-        # if we're still attached to the document, don't deallocate
-        if hasProxy(c_node):
-            #print "Not freeing: proxies still exist"
-            return NULL
+    c_start_node = c_node
+    c_node = _walkUpUnattached(c_node, _EARLY_ANCESTOR_STEPS)
+    if c_node is NULL:
+        return NULL
 
-    # see whether we have children to deallocate
+    # Check the original node's nearby elements before walking the remaining
+    # ancestors.  Entity references point their children at the entity
+    # declaration in the DTD, which is not part of this tree, so only
+    # elements have children here.
+    if c_start_node.type == tree.XML_ELEMENT_NODE:
+        c_neighbour = _findChildForwards(c_start_node, 0)
+        if c_neighbour is not NULL and hasProxy(c_neighbour):
+            return NULL
+        c_neighbour = _findChildBackwards(c_start_node, 0)
+        if c_neighbour is not NULL and hasProxy(c_neighbour):
+            return NULL
+    c_neighbour = _nextElement(c_start_node)
+    if c_neighbour is not NULL and hasProxy(c_neighbour):
+        return NULL
+    c_neighbour = _previousElement(c_start_node)
+    if c_neighbour is not NULL and hasProxy(c_neighbour):
+        return NULL
+
+    c_node = _walkUpUnattached(c_node, -1)
+    if c_node is NULL:
+        return NULL
+
+    # See whether we have children to deallocate.
     if not canDeallocateChildNodes(c_node):
         return NULL
 
-    # see whether we have siblings to deallocate
+    # See whether we have siblings to deallocate.
     c_next = c_node.next
     while c_next:
         if _isElement(c_next):
@@ -241,6 +262,36 @@ cdef xmlNode* getDeallocationTop(xmlNode* c_node) noexcept:
         c_next = c_next.prev
 
     # Return the left-most node at the top of the tree.
+    return c_node
+
+
+# Number of ancestors to check before looking at the neighbours of a node.
+# Releases inside shallow trees mostly end here, in the document node or in
+# a proxied ancestor, without any further lookups.  The limit keeps releases
+# in deep trees from walking the whole ancestor chain before the cheap
+# neighbour checks get a chance to catch the common traversal case, which
+# would make descending through a tree one proxy at a time quadratic.
+cdef enum:
+    _EARLY_ANCESTOR_STEPS = 8
+
+
+cdef inline xmlNode* _walkUpUnattached(xmlNode* c_node, int max_steps) noexcept:
+    """Walk up through at most max_steps ancestors of c_node (all of them if
+    max_steps is negative) and return the node reached.  Return NULL if the
+    walk met the document node or an ancestor with a proxy, i.e. if the tree
+    is attached to a document and must not be deallocated.
+    """
+    while max_steps != 0 and c_node.parent is not NULL:
+        max_steps -= 1
+        c_node = c_node.parent
+        #print "checking:", c_current.type
+        if c_node.type == tree.XML_DOCUMENT_NODE or \
+               c_node.type == tree.XML_HTML_DOCUMENT_NODE:
+            # Still attached to the document.
+            return NULL
+        if hasProxy(c_node):
+            # Still attached to another (ancestor) proxy.
+            return NULL
     return c_node
 
 
@@ -356,51 +407,43 @@ cdef void _cleanUpFromNamespaceAdaptation(xmlNode* c_start_node,
             c_ns.next = c_del_ns_list
 
 
-cdef int moveNodeToDocument(_Document doc, xmlDoc* c_source_doc,
-                            xmlNode* c_element) except -1:
-    """Fix the xmlNs pointers of a node and its subtree that were moved.
+cdef size_t _reconcileNamespaces(_Document doc, xmlNode* c_element) except? -1:
+    """Reconcile namespace pointers in a node and its subtree.
 
-    Originally copied from libxml2's xmlReconciliateNs().  Expects
-    libxml2 doc pointers of node to be correct already, but fixes
-    _Document references.
+    This pass follows libxml2's xmlReconciliateNs() approach:
 
-    For each node in the subtree, we do this:
+    1) Remove namespace declarations that are redundant with declarations
+       on the node's ancestors.
 
-    1) Remove redundant declarations of namespace that are already
-       defined in its parents.
+    2) Replace namespace pointers not covered by declarations on the node
+       or its ancestors with equivalent in-tree declarations (which may
+       use a different prefix), declaring a namespace on the node when
+       needed.
 
-    2) Replace namespaces that are *not* defined on the node or its
-       parents by the equivalent namespace declarations that *are*
-       defined on the node or its parents (possibly using a different
-       prefix).  If a namespace is unknown, declare a new one on the
-       node.
+    Declarations removed in step 1 are freed only after the full subtree
+    has been traversed and all references to them have been replaced.
 
-    3) Reassign the names of tags and attribute from the dict of the
-       target document *iff* it is different from the dict used in the
-       source subtree.
-
-    4) Set the Document reference to the new Document (if different).
-       This is done on backtracking to keep the original Document
-       alive as long as possible, until all its elements are updated.
-
-    Note that the namespace declarations are removed from the tree in
-    step 1), but freed only after the complete subtree was traversed
-    and all occurrences were replaced by tree-internal pointers.
+    Return the number of proxies in the subtree so callers that also move
+    the node between documents can update document references without
+    traversing the subtree again.
     """
     if not tree._isElementOrXInclude(c_element):
         return 0
 
     doc.lock_proxies()
     try:
-        return moveNodeToDocument_locked(doc, c_source_doc, c_element)
+        return _reconcileNamespaces_locked(doc, c_element)
     finally:
         doc.unlock_proxies()
 
 
-cdef int moveNodeToDocument_locked(_Document doc, xmlDoc* c_source_doc, xmlNode* c_element) except -1:
+cdef size_t _reconcileNamespaces_locked(_Document doc, xmlNode* c_element) except? -1:
+    """Namespace pass for callers holding the document's proxy lock.
+
+    Only counts proxies (hasProxy()), it does not look any up.
+    """
     cdef xmlNode* c_start_node
     cdef xmlNode* c_node
-    cdef xmlDoc* c_doc = doc._c_doc
     cdef tree.xmlAttr* c_attr
     cdef _nscache c_ns_cache = [NULL, 0, 0]
     cdef xmlNs* c_del_ns_list = NULL
@@ -443,24 +486,66 @@ cdef int moveNodeToDocument_locked(_Document doc, xmlDoc* c_source_doc, xmlNode*
     if c_ns_cache.ns_map is not NULL:
         python.lxml_free(c_ns_cache.ns_map)
 
-    # 3) fix the names in the tree if we moved it from a different thread
-    if doc._c_doc.dict is not c_source_doc.dict:
-        fixThreadDictNames(c_start_node, c_source_doc.dict, doc._c_doc.dict)
+    return proxy_count
 
-    # 4) fix _Document references
+
+cdef int moveNodeToDocument(_Document doc, xmlDoc* c_source_doc,
+                            xmlNode* c_element) except -1:
+    """Update document-owned state after moving a node and its subtree.
+
+    Expects
+    libxml2 doc pointers of node to be correct already, but fixes
+    _Document references.
+
+    1) Reconcile namespaces with _reconcileNamespaces().
+
+    2) Reassign tag and attribute names from the target document's dict
+       only when it differs from the source subtree's dict.
+
+    3) Update _Document references to the target document.  This is done
+       on backtracking so the source Document stays alive until all its
+       elements have been updated.
+    """
+    if not tree._isElementOrXInclude(c_element):
+        return 0
+
+    # The proxies that we look up must stay alive until we have released the proxy
+    # lock: if another thread drops its references meanwhile, releasing ours runs
+    # _Element.__del__, which takes the same (non-reentrant) lock and deadlocks.
+    doc.lock_proxies()
+    try:
+        proxies = moveNodeToDocument_locked(doc, c_source_doc, c_element)
+    finally:
+        doc.unlock_proxies()
+    proxies = None
+    return 0
+
+
+cdef object moveNodeToDocument_locked(_Document doc, xmlDoc* c_source_doc,
+                                      xmlNode* c_element):
+    """Returns the proxies that it looked up (None, a proxy or a list of proxies),
+    which the caller must keep alive until it has released the proxy lock.
+    """
+    cdef size_t proxy_count
+    cdef _Element proxy
+    proxy_count = _reconcileNamespaces_locked(doc, c_element)
+
+    # 2) fix the names in the tree if we moved it from a different thread
+    if doc._c_doc.dict is not c_source_doc.dict:
+        fixThreadDictNames(c_element, c_source_doc.dict, doc._c_doc.dict)
+
+    # 3) fix _Document references
     #    (and potentially deallocate the source document)
     if proxy_count > 0:
-        if proxy_count == 1 and hasProxy(c_start_node):
-            proxy = getProxy(c_start_node)
+        if proxy_count == 1 and hasProxy(c_element):
+            proxy = getProxy(c_element)
             if proxy is not None:
                 if proxy._doc is not doc:
                     proxy._doc = doc
-            else:
-                fixElementDocument(c_start_node, doc, proxy_count)
-        else:
-            fixElementDocument(c_start_node, doc, proxy_count)
+                return proxy
+        return fixElementDocument(c_element, doc, proxy_count)
 
-    return 0
+    return None
 
 
 cdef void _setTreeDoc(xmlNode* c_node, xmlDoc* c_doc) noexcept:
@@ -519,20 +604,25 @@ cdef int _fixCNs(_Document doc, xmlNode* c_start_node, xmlNode* c_node,
     return 0
 
 
-cdef int fixElementDocument(xmlNode* c_element, _Document doc,
-                             size_t proxy_count) except -1:
+cdef list fixElementDocument(xmlNode* c_element, _Document doc,
+                             size_t proxy_count):
+    """Returns the proxies that it looked up, see moveNodeToDocument_locked().
+    """
     cdef xmlNode* c_node = c_element
     cdef _Element proxy = None # init-to-None required due to fake-loop below
+    cdef list proxies = []
     tree.BEGIN_FOR_EACH_FROM(c_element, c_node, 1)
     if hasProxy(c_node):
         proxy = getProxy(c_node)
         if proxy is not None:
+            proxies.append(proxy)
             if proxy._doc is not doc:
                 proxy._doc = doc
             proxy_count -= 1
             if proxy_count == 0:
-                return 0
+                return proxies
     tree.END_FOR_EACH_FROM(c_node)
+    return proxies
 
 
 cdef void fixThreadDictNames(xmlNode* c_element,
