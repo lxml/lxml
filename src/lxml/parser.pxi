@@ -44,12 +44,75 @@ class ParserError(LxmlError):
     """
 
 
+cdef extern from *:
+    """
+    #ifdef Py_GIL_DISABLED
+        #define __lxml_load_dict_owner(ptr)  _Py_atomic_load_uintptr_relaxed(ptr)
+        #define __lxml_store_dict_owner(ptr, value) \
+            _Py_atomic_store_uintptr_relaxed((ptr), (value))
+        #define __lxml_GIL_GUARDS_DICT  0
+    #else
+        /* The users of the dict hold the GIL while they read or set its owner. */
+        #define __lxml_load_dict_owner(ptr)  (*(ptr))
+        #define __lxml_store_dict_owner(ptr, value)  ((void) (*(ptr) = (value)))
+        #define __lxml_GIL_GUARDS_DICT  1
+    #endif
+    """
+    ctypedef size_t dict_owner_id "uintptr_t"
+    dict_owner_id load_dict_owner "__lxml_load_dict_owner" (
+        dict_owner_id* ptr) noexcept nogil
+    void store_dict_owner "__lxml_store_dict_owner" (
+        dict_owner_id* ptr, dict_owner_id value) noexcept nogil
+    const bint GIL_GUARDS_DICT "__lxml_GIL_GUARDS_DICT"
+
+
+cdef inline dict_owner_id _currentDictOwnerId() noexcept:
+    # allow 0 == no thread
+    return <dict_owner_id> python.PyThread_get_thread_ident() + 1
+
+
+# With the GIL: the number of names dicts that threads own, see _ParserDictionary.
+cdef Py_ssize_t _owned_dict_count = 0
+
+
+cdef inline python.PyObject* _pauseOwnedDict(context) noexcept:
+    """Release the names dict of a parser context while a parser in this thread runs
+    the Python code of resolvers or file-like objects, which may wait for other threads
+    that use the dict.  Pass the result to _resumeOwnedDict().
+    """
+    if isinstance(context, _ParserContext) and (
+            <_ParserContext> context)._dict.pause_owned():
+        return <python.PyObject*> (<_ParserContext> context)._dict
+    return NULL
+
+
+cdef inline void _resumeOwnedDict(python.PyObject* names_dict) noexcept:
+    if names_dict is not NULL:
+        (<_ParserDictionary> names_dict).lock_owned()
+
+
 @cython.final
 @cython.internal
 cdef class _ParserDictionary:
-    # The string dictionary of a parser, shared by all of its parsed documents.
+    # The string dictionary of a parser, shared by all documents that it creates.
+    #
+    # libxml2 looks up and adds names without locking, and a lookup can read the hash
+    # table that a concurrent insertion frees when it grows the table.  Parsing uses the
+    # dict during the whole libxml2 run, without the locks of the documents that share
+    # the dict, so all users of the dict synchronise with its own lock instead:
+    #
+    # - Parsing and other libxml2 code that runs without the GIL owns the dict while it
+    #   runs (lock_owned()), and callbacks in the owning thread can use the dict without
+    #   locking it again.  The parser releases it while resolvers and file-like objects
+    #   run, which may wait for other threads that use the dict.
+    # - All other code locks the dict only around the libxml2 calls that look up or add
+    #   names (lock()).  With the GIL, it only has to wait while another thread owns the
+    #   dict, since the other users hold the GIL, and there is nothing to do while no
+    #   thread owns a names dict at all (_owned_dict_count).
 
     cdef tree.xmlDict* _c_dict
+    cdef cython.pymutex _lock
+    cdef dict_owner_id _owner  # the thread that owns the dict + 1, or 0
 
     def __cinit__(self):
         self._c_dict = tree.xmlDictCreate()
@@ -59,6 +122,60 @@ cdef class _ParserDictionary:
     def __dealloc__(self):
         tree.xmlDictFree(self._c_dict)
         self._c_dict = NULL
+
+    cdef bint lock(self) noexcept:
+        """Lock the dict around libxml2 calls that look up or add names.  Returns True
+        if the caller must call unlock().
+
+        With the GIL, the caller must hold it until unlock(), or use lock_owned().
+        """
+        cdef dict_owner_id owner
+        owner = load_dict_owner(&self._owner)
+        if owner:
+            if owner == _currentDictOwnerId():
+                # A callback in the thread that owns the dict.
+                return False
+        elif GIL_GUARDS_DICT:
+            return False
+        self._lock.acquire()
+        return True
+
+    cdef void unlock(self) noexcept:
+        self._lock.release()
+
+    cdef bint lock_owned(self) noexcept:
+        """Own the dict while running libxml2 code that may release the GIL or call back
+        into Python, which can then use the dict in this thread without locking it.
+        Returns True if the caller must call unlock_owned(), False if this thread owns
+        the dict already.
+        """
+        global _owned_dict_count
+        cdef dict_owner_id my_id
+        my_id = _currentDictOwnerId()
+        if load_dict_owner(&self._owner) == my_id:
+            return False
+        self._lock.acquire()
+        store_dict_owner(&self._owner, my_id)
+        if GIL_GUARDS_DICT:
+            _owned_dict_count += 1
+        return True
+
+    cdef void unlock_owned(self) noexcept:
+        global _owned_dict_count
+        if GIL_GUARDS_DICT:
+            _owned_dict_count -= 1
+        store_dict_owner(&self._owner, 0)
+        self._lock.release()
+
+    cdef bint pause_owned(self) noexcept:
+        """Release the dict if this thread owns it, while its owner runs Python code
+        that may wait for other users of the dict.  Returns True if the caller must call
+        lock_owned() afterwards.
+        """
+        if load_dict_owner(&self._owner) != _currentDictOwnerId():
+            return False
+        self.unlock_owned()
+        return True
 
     cdef void disableSizeLimit(self) noexcept:
         tree.xmlDictSetLimit(self._c_dict, 0)
@@ -72,7 +189,12 @@ cdef class _ParserDictionary:
         return c_dict
 
     cdef size_t getDictSize(self) noexcept:
-        return tree.xmlDictSize(self._c_dict)
+        cdef size_t size
+        cdef bint locked = self.lock()
+        size = tree.xmlDictSize(self._c_dict)
+        if locked:
+            self.unlock()
+        return size
 
     cdef void initDictRef(self, tree.xmlDict** c_dict_ref) noexcept:
         c_dict = c_dict_ref[0]
@@ -393,7 +515,11 @@ cdef class _FileReaderContext:
             return result  # swallow any exceptions
 
     cdef bytes _readBytes(self, count):
-        data = self._filelike.read(count)
+        names_dict = _pauseOwnedDict(self._exc_context)
+        try:
+            data = self._filelike.read(count)
+        finally:
+            _resumeOwnedDict(names_dict)
         if isinstance(data, bytes):
             return <bytes> data
         elif isinstance(data, str):
@@ -525,7 +651,11 @@ cdef xmlerror.xmlParserErrors _local_resource_loader_internal(
             url = _decodeFilename(<const_xmlChar*> c_url) if c_url is not NULL else None
             pubid = funicodeOrNone(<const_xmlChar*> c_pubid)  # always UTF-8
 
-            doc_ref = context._resolvers.resolve(url, pubid, context)
+            names_dict = _pauseOwnedDict(context)
+            try:
+                doc_ref = context._resolvers.resolve(url, pubid, context)
+            finally:
+                _resumeOwnedDict(names_dict)
 
             if doc_ref is not None:
                 c_error = _resolve_doc_ref(doc_ref, c_context, context, url, &c_input)
@@ -672,6 +802,7 @@ cdef class _ParserContext(_ResolverContext):
     cdef cython.pymutex _lock
     cdef unsigned long _lock_owner_tid
     cdef bint _collect_ids
+    cdef bint _owns_dict
 
     def __cinit__(self):
         self._collect_ids = True
@@ -718,14 +849,20 @@ cdef class _ParserContext(_ResolverContext):
                 self._c_ctxt.nsNr = 0
 
     cdef int prepare(self, bint set_document_loader=True) except -1:
+        """Start a parser run.  It owns the names dict until cleanup(), unless the
+        caller owns it already, as the feed parser does in each feed() call.
+        """
         cdef int result
         cdef unsigned long current_tid
-        if config.ENABLE_THREADING:
-            current_tid = python.PyThread_get_thread_ident() + 1  # allow 0 == no thread
-            if self._lock_owner_tid == current_tid:
-                raise RuntimeError("Parser is already used by this thread. Raising to prevent deadlock.")
-            self._lock.acquire()
-            self._lock_owner_tid = current_tid
+        cdef bint owns_dict
+        current_tid = python.PyThread_get_thread_ident() + 1  # allow 0 == no thread
+        if self._lock_owner_tid == current_tid:
+            raise RuntimeError("Parser is already used by this thread. Raising to prevent deadlock.")
+        # Lock the dict first: its owner may start a parser run, e.g. in XInclude.
+        owns_dict = self._dict.lock_owned()
+        self._lock.acquire()
+        self._lock_owner_tid = current_tid
+        self._owns_dict = owns_dict
         self._error_log.clear()
         self._doc = None
         # Connect the lxml error log with libxml2's error handling. In the case of parsing
@@ -741,11 +878,17 @@ cdef class _ParserContext(_ResolverContext):
             try:
                 self._validator.connect(self._c_ctxt, self._error_log)
             except:
-                if config.ENABLE_THREADING:
-                    self._lock_owner_tid = 0
-                    self._lock.release()
+                self._releaseLocks()
                 raise
         return 0
+
+    cdef void _releaseLocks(self) noexcept:
+        cdef bint owns_dict = self._owns_dict
+        self._owns_dict = False
+        self._lock_owner_tid = 0
+        self._lock.release()
+        if owns_dict:
+            self._dict.unlock_owned()
 
     cdef int cleanup(self) except -1:
         if self._orig_loader is not NULL:
@@ -758,9 +901,7 @@ cdef class _ParserContext(_ResolverContext):
             self._doc = None
             self._c_ctxt.sax.serror = NULL
         finally:
-            if config.ENABLE_THREADING:
-                self._lock_owner_tid = 0
-                self._lock.release()
+            self._releaseLocks()
         return 0
 
     cdef object _handleParseResult(self, _BaseParser parser,
@@ -1195,6 +1336,18 @@ cdef class _BaseParser:
     cdef tree.xmlDict* getDict(self) noexcept:
         return self._getParserContext()._dict.getDict()
 
+    @cython.final
+    cdef python.PyObject* _findDict(self, tree.xmlDict* c_dict) noexcept:
+        """Return the (borrowed) '_ParserDictionary' of this parser that owns 'c_dict', or NULL.
+        """
+        if (self._parser_context is not None and
+                self._parser_context._dict._c_dict is c_dict):
+            return <python.PyObject*> self._parser_context._dict
+        if (self._push_parser_context is not None and
+                self._push_parser_context._dict._c_dict is c_dict):
+            return <python.PyObject*> self._push_parser_context._dict
+        return NULL
+
     @property
     def error_log(self):
         """The error log of the last parser run.
@@ -1469,6 +1622,7 @@ cdef tree.xmlEntity* _getInternalEntityOnly(void* ctxt, const_xmlChar* name) noe
         err_func(err_context, &c_error)
 
     c_ctxt.wellFormed = 0
+    c_ctxt.disableSAX = 1
     # The entity was looked up and does not need to be freed.
     return NULL
 
@@ -1534,6 +1688,14 @@ cdef int _detectBOMEncoding(const char* c_text, int c_len, const char** c_encodi
     return offset
 
 
+cdef void _abortParser(xmlparser.xmlParserCtxt* c_ctxt) noexcept nogil:
+    if c_ctxt.errNo == xmlerror.XML_ERR_OK:
+        c_ctxt.errNo = xmlerror.XML_ERR_INTERNAL_ERROR
+    # stop parsing immediately
+    xmlparser.xmlStopParser(c_ctxt)
+    c_ctxt.instate = xmlparser.XML_PARSER_EOF
+
+
 ############################################################
 ## ET feed parser
 ############################################################
@@ -1569,8 +1731,17 @@ cdef class _FeedParser(_BaseParser):
         usage.  You can use the same parser as a feed parser and in
         the ``parse()`` function concurrently.
         """
+        cdef _ParserDictionary names_dict
+        cdef bint owns_dict
         with self._feed_lock:
-            self._feed(data)
+            # Own the names dict during this call, not from the first feed() to close().
+            names_dict = self._getPushParserContext()._dict
+            owns_dict = names_dict.lock_owned()
+            try:
+                self._feed(data)
+            finally:
+                if owns_dict:
+                    names_dict.unlock_owned()
 
     @cython.final
     cdef _feed(self, data):
@@ -1690,8 +1861,17 @@ cdef class _FeedParser(_BaseParser):
         the ``feed()`` method.  It should only be called when using the feed
         parser interface, all other usage is undefined.
         """
+        cdef _ParserContext context
+        cdef bint owns_dict = False
         with self._feed_lock:
-            return self._close()
+            context = self._push_parser_context
+            if context is not None:
+                owns_dict = context._dict.lock_owned()
+            try:
+                return self._close()
+            finally:
+                if owns_dict:
+                    context._dict.unlock_owned()
 
     @cython.final
     cdef _close(self):
@@ -1709,8 +1889,8 @@ cdef class _FeedParser(_BaseParser):
         else:
             xmlparser.xmlParseChunk(pctxt, NULL, 0, 1)
 
-        if (pctxt.recovery and not xmlparser.xmlCtxtIsStopped(pctxt) and
-                isinstance(context, _SaxParserContext)):
+        #if (pctxt.recovery and not xmlparser.xmlCtxtIsStopped(pctxt) and isinstance(context, _SaxParserContext)):
+        if isinstance(context, _SaxParserContext):
             # apply any left-over 'end' events
             (<_SaxParserContext>context).flushEvents()
 
@@ -2213,8 +2393,11 @@ cdef xmlDoc* _copyDoc(xmlDoc* c_doc, int recursive) except NULL:
     return result
 
 
-cdef xmlDoc* _copyDocRoot(xmlDoc* c_doc, xmlNode* c_new_root) except NULL:
-    """Recursively copy the document and make c_new_root the new root node."""
+cdef xmlDoc* _copyDocRoot(xmlDoc* c_doc, xmlNode* c_new_root,
+                          _Document doc) except NULL:
+    """Recursively copy the document and make c_new_root the new root node.
+    'doc' is the document of 'c_doc', if there is one.  The copy uses its names dict.
+    """
     cdef xmlDoc* result
     cdef xmlNode* c_node
     result = tree.xmlCopyDoc(c_doc, 0) # non recursive
@@ -2225,8 +2408,12 @@ cdef xmlDoc* _copyDocRoot(xmlDoc* c_doc, xmlNode* c_new_root) except NULL:
     tree.xmlDictReference(c_doc.dict)
     result.dict = c_doc.dict
 
+    cdef python.PyObject* names_dict = NULL
+    if doc is not None:
+        names_dict = doc.lock_dict_owned()
     with nogil:
         c_node = tree.xmlDocCopyNode(c_new_root, result, 1) # recursive
+    _unlockDictOwned(names_dict)
     if c_node is NULL:
         tree.xmlFreeDoc(result)
         raise MemoryError()
