@@ -350,7 +350,7 @@ cdef class XPathDocumentEvaluator(XPathElementEvaluator):
                 use_write_lock = doc.lock_fakedoc(self._element._c_node)
 
             try:
-                c_doc = _fakeRootDoc(doc._c_doc, self._element._c_node)
+                c_doc = _fakeRootDoc(doc, self._element._c_node)
                 try:
                     self._context.registerVariables(_variables)
                     c_path = _xcstr(path)

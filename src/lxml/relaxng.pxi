@@ -70,7 +70,7 @@ cdef class RelaxNG(_Validator):
             self._uses_id_types = _check_for_relaxng_id_types(root_node)
             write_locked = doc.lock_fakedoc(root_node._c_node)
             try:
-                fake_c_doc = _fakeRootDoc(doc._c_doc, root_node._c_node)
+                fake_c_doc = _fakeRootDoc(doc, root_node._c_node)
             except:
                 doc.unlock_fakedoc(write_locked)
                 raise
@@ -167,13 +167,18 @@ cdef class RelaxNG(_Validator):
             relaxng.xmlRelaxNGSetValidStructuredErrors(
                 valid_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>self._error_log)
             _connectGenericErrorLog(self._error_log, xmlerror.XML_FROM_RELAXNGV)
-            if uses_id_types:
-                c_refs = _replaceIdRefTable(doc._c_doc, NULL)
+            # Validation can add IDs, which libxml2 < 2.13 adds to the names dict.
+            names_dict = doc.lock_dict_owned()
             try:
-                ret = _validateRelaxNGKeepingPsvi(valid_ctxt, doc, root_node._c_node)
-            finally:
                 if uses_id_types:
-                    _freeIdRefTable(_replaceIdRefTable(doc._c_doc, c_refs))
+                    c_refs = _replaceIdRefTable(doc._c_doc, NULL)
+                try:
+                    ret = _validateRelaxNGKeepingPsvi(valid_ctxt, doc, root_node._c_node)
+                finally:
+                    if uses_id_types:
+                        _freeIdRefTable(_replaceIdRefTable(doc._c_doc, c_refs))
+            finally:
+                _unlockDictOwned(names_dict)
         finally:
             doc.unlock_fakedoc(write_locked)
             _connectGenericErrorLog(None)
@@ -253,7 +258,7 @@ cdef int _validateRelaxNGKeepingPsvi(relaxng.xmlRelaxNGValidCtxt* valid_ctxt, _D
                 raise MemoryError()
             count = min(count, _collectElementPsvi(c_node, c_saved, count))
 
-        c_doc = _fakeRootDoc(doc._c_doc, c_node)
+        c_doc = _fakeRootDoc(doc, c_node)
         with nogil:
             ret = relaxng.xmlRelaxNGValidateDoc(valid_ctxt, c_doc)
         _destroyFakeDoc(doc._c_doc, c_doc)
