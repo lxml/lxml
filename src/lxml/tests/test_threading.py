@@ -864,6 +864,63 @@ class ThreadingTestCase(HelperTestCase):
         self.assertEqual('new-element', root[0].tag)
         self.assertEqual('value', doc.get('new-attribute'))
 
+    def _run_with_python_error_log(self, operation, doc):
+        """Run operation() in a thread whose global error log is a PyErrorLog.  For the
+        first error, the log waits for another thread that looks up a tag in 'doc', for
+        which that thread needs the names dict of 'doc'.
+        Returns the error type, the result of the lookup and the result of the operation.
+        """
+        etree = self.etree
+        threads = []
+        results = []
+
+        def look_up_tag():
+            results.append([el.tag for el in doc.iter('a', 'new-tag')])
+
+        class WaitingErrorLog(etree.PyErrorLog):
+            def receive(self, entry):
+                if not threads:
+                    results.append(entry.type_name)
+                    thread = threading.Thread(target=look_up_tag, daemon=True)
+                    threads.append(thread)
+                    thread.start()
+                    thread.join()
+
+        def run():
+            etree.use_global_python_log(WaitingErrorLog())
+            results.append(operation())
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        thread.join(60)  # time out after x seconds
+        self.assertFalse(thread.is_alive(), "deadlocked")
+        return results
+
+    def test_python_error_log_of_parser_waits_for_names_dict_user(self):
+        # Python error logs can wait for threads that use the names dict.
+        parser = self.etree.XMLParser(recover=True)
+        doc = self.etree.fromstring('<root><a/></root>', parser)
+
+        results = self._run_with_python_error_log(
+            lambda: self.etree.fromstring('<parsed><a></parsed>', parser).tag, doc)
+        self.assertEqual(['ERR_TAG_NAME_MISMATCH', ['a'], 'parsed'], results)
+
+    def test_python_error_log_of_validation_waits_for_names_dict_user(self):
+        # Python error logs can wait for threads that use the names dict of the
+        # validated document.
+        parser = self.etree.XMLParser()
+        validated = self.etree.fromstring('<root><a/><b/></root>', parser)
+        doc = self.etree.fromstring('<root><a/></root>', parser)
+        schema = self.etree.XMLSchema(self.etree.XML(
+            '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">'
+            '<xs:element name="root"><xs:complexType><xs:sequence>'
+            '<xs:element name="a" maxOccurs="unbounded"/>'
+            '</xs:sequence></xs:complexType></xs:element></xs:schema>'))
+
+        results = self._run_with_python_error_log(
+            lambda: schema.validate(validated), doc)
+        self.assertEqual(['SCHEMAV_ELEMENT_CONTENT', ['a'], False], results)
+
     def test_parser_callbacks_use_names_dict(self):
         # Callbacks during parsing can use the names dict without waiting.
         import copy
