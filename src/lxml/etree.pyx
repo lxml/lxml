@@ -508,6 +508,10 @@ include "rwlock.pxi"       # A read-write lock
 include "apihelpers.pxi"   # Private helper functions
 include "xmlerror.pxi"     # Error and log handling
 
+# Document locks finish the proxy releases that threads left to them (see _releaseProxyNode()).
+_process_pending_items = _processPendingReleases
+_release_pending_items = _releasePendingDocuments
+
 
 ################################################################################
 # Public Python API
@@ -529,12 +533,50 @@ cdef public class _Document [ type LxmlDocumentType, object LxmlDocument ]:
     cdef RWLock _lock
     # Short-lived lock to guard proxy link changes.
     cdef cython.pymutex _proxy_lock
+    # Nodes with a deferred proxy release (see _releaseProxyNode()), under the proxy lock.
+    cdef xmlNode** _pending_nodes
+    cdef Py_ssize_t _pending_count
+    cdef Py_ssize_t _pending_capacity
 
     def __dealloc__(self):
         # If there are no more references to the document, it is safe
         # to clean the whole thing up, as all nodes hold a reference to
         # the _Document.  No locking is needed.
+        # (Its lock references it while it has pending nodes, so there are none.)
+        python.lxml_free(self._pending_nodes)
         tree.xmlFreeDoc(self._c_doc)
+
+    cdef int _addPendingNode(self, xmlNode* c_node) noexcept:
+        """Add a node to the pending releases, under the proxy lock.
+        Returns -1 if out of memory.
+        """
+        cdef xmlNode** c_nodes
+        if self._pending_count >= self._pending_capacity:
+            c_nodes = <xmlNode**> python.lxml_realloc(
+                self._pending_nodes, self._pending_capacity * 2 + 4, sizeof(xmlNode*))
+            if c_nodes is NULL:
+                return -1
+            self._pending_nodes = c_nodes
+            self._pending_capacity = self._pending_capacity * 2 + 4
+        if self._pending_count == 0:
+            # Let the next writer process them (see _processPendingReleases()).
+            cpython.ref.Py_INCREF(self)
+            if self._lock._add_pending_item(<void*> self) < 0:
+                cpython.ref.Py_DECREF(self)
+                return -1
+        self._pending_nodes[self._pending_count] = c_node
+        self._pending_count += 1
+        return 0
+
+    cdef void _removePendingNode(self, xmlNode* c_node) noexcept:
+        """Remove a node from the pending releases, under the proxy lock.
+        """
+        cdef Py_ssize_t i
+        for i in range(self._pending_count):
+            if self._pending_nodes[i] is c_node:
+                self._pending_count -= 1
+                self._pending_nodes[i] = self._pending_nodes[self._pending_count]
+                return
 
     # Allow locking and working with the names dict to be done per document
     # to avoid letting code know that it currently isn't document specific.
@@ -994,39 +1036,139 @@ cdef extern from *:
 @cython.linetrace(False)
 @cython.profile(False)
 cdef void _releaseProxyNode(_Element self) noexcept:
-    #print("trying to free node:", <int>self._c_node)
-    #displayNode(self._c_node, 0)
-    c_node = self._c_node
-    if c_node is NULL:
+    """Unregister the proxy from its node and free the node's tree if nothing refers to it
+    any more (i.e. if it was removed from the document and has no other proxies).
+    """
+    cdef xmlNode* c_node
+    cdef xmlNode* c_top = NULL
+    cdef _Document doc
+    cdef bint read_locked, is_registered
+    cdef void** pending_docs
+    cdef Py_ssize_t pending_count = 0
+    if load_ptr_relaxed(<void**> &self._c_node) is NULL:
+        # Never registered, or replaced by another proxy (see _replaceUnusableProxy()).
         return
 
-    #assert c_node._private is not NULL
-    #assert cpython.ref._Py_REFCNT(<cpython.object.PyObject*> c_node._private) > 0, \
-    #    cpython.ref._Py_REFCNT(<cpython.object.PyObject*> c_node._private)
-
-    doc = self._doc
-    # None probably means that the unregistration has happened concurrently.
-    if doc is not None:
-        doc.lock_proxies()
-
-    try:
-        # Now, owning the lock, make sure there is still something to deallocate.
-        c_node = self._c_node
-        if c_node is NULL:
+    while True:
+        # Another thread may be moving the node to another document.
+        doc = _documentOf(self)
+        if doc is None:
             return
+        # Looking at the tree needs a read lock.  Waiting for it here could deadlock, e.g. if
+        # this thread holds it and a writer waits for it, so if a writer holds the lock or
+        # waits for it, we leave the node to the next thread that holds the lock.
+        read_locked = doc._lock.try_lock_read()
+        doc.lock_proxies()
+        # Moving the node to another document requires the proxy locks of both documents.
+        if _isDocumentOf(self, doc):
+            break
+        doc.unlock_proxies()
+        if read_locked:
+            doc._lock.unlock_read()
+    self._doc = None
 
-        # First, disconnect and invalidate this proxy.
-        _unregisterProxy(self)
+    # Under the proxy lock, '_c_node' is our node, or NULL if another thread replaced
+    # this proxy while it waited for the lock.
+    c_node = self._c_node
+    is_registered = c_node is not NULL and load_ptr_relaxed(&c_node._private) is <void*> self
+    store_ptr_relaxed(<void**> &self._c_node, NULL)
+    self._tag = None
+    if is_registered:
+        if read_locked:
+            store_ptr_relaxed(&c_node._private, NULL)
+            # Search for other references to the tree.
+            c_top = getDeallocationTop(c_node)
+        elif doc._addPendingNode(c_node) == 0:
+            store_ptr_relaxed(&c_node._private, PENDING_RELEASE)
+        else:
+            # Out of memory.  We cannot keep the node, so its tree might never be freed.
+            store_ptr_relaxed(&c_node._private, NULL)
+    doc.unlock_proxies()
 
-        # Search for other proxy references to the tree.
-        c_top = getDeallocationTop(c_node)
-    finally:
-        if doc is not None:
-            doc.unlock_proxies()
+    if read_locked:
+        if c_top is not NULL:
+            # Nothing refers to the tree any more.
+            freeSubtree(c_top)
+        doc._lock.unlock_read()
+    elif is_registered and doc._lock.try_lock_read():
+        # The writer may have released the lock before it could see our pending node.
+        pending_docs = doc._lock._take_pending_items(&pending_count)
+        _processPendingReleases(pending_docs, pending_count)
+        doc._lock.unlock_read()
+        _releasePendingDocuments(pending_docs, pending_count)
 
-    if c_top is not NULL:
-        # No more references => no locking needed to free it.
-        freeSubtree(c_top)
+
+# Locking the document of an element.
+#
+# Another thread may move the element to another document (with the write locks of both
+# documents) until we hold the lock of its document.  Moves change '_doc' under the doc-ref
+# lock of the element (see _setProxyDocument()), so while we read '_doc' under that lock, it
+# stays the element's document, which the element keeps alive.  If we can take its read lock
+# there without waiting, we are done.  Otherwise, we wait for the lock of the document that
+# _documentOf() returned, and check afterwards that the element still belongs to it, or else
+# try again.  Once we hold the lock of the element's document, the element cannot move.
+
+cdef enum _LockMode:
+    LOCK_READ, LOCK_WRITE, LOCK_FAKEDOC
+
+
+cdef int _lockDocumentOf(_Element element, _LockMode mode) except -1:
+    """Lock the current document of the element, waiting for the lock if necessary.
+    """
+    cdef _Document doc
+    while True:
+        doc = _documentOf(element)
+        if mode == LOCK_READ:
+            doc.lock_read()
+        elif mode == LOCK_WRITE:
+            doc.lock_write()
+        else:
+            doc.lock_fakedoc()
+        if _isDocumentOf(element, doc):
+            return 0
+        if mode == LOCK_READ:
+            doc.unlock_read()
+        elif mode == LOCK_WRITE:
+            doc.unlock_write()
+        else:
+            doc.unlock_fakedoc()
+
+
+@cython.linetrace(False)
+@cython.profile(False)
+cdef inline bint _tryReadLockDocumentOf(_Element element) noexcept:
+    """Read-lock the current document of the element if that does not require waiting.
+    """
+    cdef bint locked
+    begin_doc_ref_read(<void*> element)
+    locked = element._doc._lock.try_lock_read()
+    end_doc_ref_read(<void*> element)
+    return locked
+
+
+@cython.linetrace(False)
+@cython.profile(False)
+cdef inline _Document _readLockedDocument(_Element element):
+    """Read-lock the document of the element and return it."""
+    if not _tryReadLockDocumentOf(element):
+        _lockDocumentOf(element, LOCK_READ)
+    return element._doc
+
+
+@cython.linetrace(False)
+@cython.profile(False)
+cdef inline _Document _writeLockedDocument(_Element element):
+    """Write-lock the document of the element and return it."""
+    _lockDocumentOf(element, LOCK_WRITE)
+    return element._doc
+
+
+@cython.linetrace(False)
+@cython.profile(False)
+cdef inline _Document _fakedocLockedDocument(_Element element):
+    """Lock the document of the element for a fake root document (see lock_fakedoc())."""
+    _lockDocumentOf(element, LOCK_FAKEDOC)
+    return element._doc
 
 
 @cython.no_gc_clear
@@ -1082,8 +1224,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
 
         if isinstance(x, slice):
             # slice assignment
-            doc = self._doc
-            doc.lock_write()
+            doc = _writeLockedDocument(self)
             try:
                 _findChildSlice(<slice>x, self._c_node, &c_node, &step, &slicelength)
                 if step > 0:
@@ -1099,9 +1240,13 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
             element = value
             _assertValidNode(element)
 
-            doc = self._doc
-            other_doc = element._doc
-            doc.lock_write_with(other_doc)
+            while True:
+                doc = _documentOf(self)
+                other_doc = _documentOf(element)
+                doc.lock_write_with(other_doc)
+                if _isDocumentOf(self, doc) and _isDocumentOf(element, other_doc):
+                    break
+                doc.unlock_write_with(other_doc)
             try:
                 c_node = _findChild(self._c_node, x)
                 if c_node is NULL:
@@ -1113,11 +1258,11 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
                 try:
                     tree.xmlReplaceNode(c_node, element._c_node)
                     _moveTail(c_next, element._c_node)
-                    moveNodeToDocument(self._doc, c_source_doc, element._c_node)
+                    moveNodeToDocument(self._doc, other_doc, c_source_doc, element._c_node)
                 finally:
                     _unlockDict(names_dict)
                 if not attemptDeallocation(c_node):
-                    moveNodeToDocument(self._doc, c_node.doc, c_node)
+                    moveNodeToDocument(doc, doc, c_node.doc, c_node)
             finally:
                 doc.unlock_write_with(other_doc)
 
@@ -1134,8 +1279,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         if isinstance(x, slice):
             # slice deletion
             is_full_slice: cython.bint = _isFullSlice(<slice>x)
-            doc = self._doc
-            doc.lock_write()
+            doc = _writeLockedDocument(self)
             try:
                 if is_full_slice:
                     c_node = self._c_node.children
@@ -1153,8 +1297,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
                 doc.unlock_write()
         else:
             # item deletion
-            doc = self._doc
-            doc.lock_write()
+            doc = _writeLockedDocument(self)
             try:
                 c_node = _findChild(self._c_node, x)
                 if c_node is NULL:
@@ -1174,8 +1317,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         cdef _Document new_doc
         _assertValidNode(self)
 
-        doc = self._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self)
         try:
             c_doc = _copyDocRoot(self._doc._c_doc, self._c_node, doc) # recursive
         finally:
@@ -1201,8 +1343,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         """
         _assertValidNode(self)
 
-        doc = self._doc
-        doc.lock_write()
+        doc = _writeLockedDocument(self)
         try:
             _setAttributeValue(self, key, value)
         finally:
@@ -1217,9 +1358,13 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         _assertValidNode(self)
         _assertValidNode(element)
 
-        doc = self._doc
-        other_doc = element._doc
-        doc.lock_write_with(other_doc)
+        while True:
+            doc = _documentOf(self)
+            other_doc = _documentOf(element)
+            doc.lock_write_with(other_doc)
+            if _isDocumentOf(self, doc) and _isDocumentOf(element, other_doc):
+                break
+            doc.unlock_write_with(other_doc)
         try:
             _appendChild(self, element)
         finally:
@@ -1238,9 +1383,13 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         _assertValidNode(self)
         _assertValidNode(element)
 
-        doc = self._doc
-        other_doc = element._doc
-        doc.lock_write_with(other_doc)
+        while True:
+            doc = _documentOf(self)
+            other_doc = _documentOf(element)
+            doc.lock_write_with(other_doc)
+            if _isDocumentOf(self, doc) and _isDocumentOf(element, other_doc):
+                break
+            doc.unlock_write_with(other_doc)
         try:
             if self._c_node.parent != NULL and not _isElement(self._c_node.parent):
                 if element._c_node.type not in (tree.XML_PI_NODE, tree.XML_COMMENT_NODE):
@@ -1263,9 +1412,13 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         _assertValidNode(self)
         _assertValidNode(element)
 
-        doc = self._doc
-        other_doc = element._doc
-        doc.lock_write_with(other_doc)
+        while True:
+            doc = _documentOf(self)
+            other_doc = _documentOf(element)
+            doc.lock_write_with(other_doc)
+            if _isDocumentOf(self, doc) and _isDocumentOf(element, other_doc):
+                break
+            doc.unlock_write_with(other_doc)
         try:
             if self._c_node.parent != NULL and not _isElement(self._c_node.parent):
                 if element._c_node.type != tree.XML_PI_NODE:
@@ -1327,8 +1480,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         cdef xmlNode* c_node_next
         _assertValidNode(self)
 
-        doc = self._doc
-        doc.lock_write()
+        doc = _writeLockedDocument(self)
         try:
             c_node = self._c_node
             # remove self.text and self.tail
@@ -1362,9 +1514,13 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         _assertValidNode(self)
         _assertValidNode(element)
 
-        doc = self._doc
-        other_doc = element._doc
-        doc.lock_write_with(other_doc)
+        while True:
+            doc = _documentOf(self)
+            other_doc = _documentOf(element)
+            doc.lock_write_with(other_doc)
+            if _isDocumentOf(self, doc) and _isDocumentOf(element, other_doc):
+                break
+            doc.unlock_write_with(other_doc)
         try:
             c_node = _findChild(self._c_node, index)
             if c_node is NULL:
@@ -1379,7 +1535,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
             try:
                 tree.xmlAddPrevSibling(c_node, element._c_node)
                 _moveTail(c_next, element._c_node)
-                moveNodeToDocument(self._doc, c_source_doc, element._c_node)
+                moveNodeToDocument(self._doc, other_doc, c_source_doc, element._c_node)
             finally:
                 _unlockDict(names_dict)
         finally:
@@ -1401,9 +1557,13 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         _assertValidNode(self)
         _assertValidNode(element)
 
-        doc = self._doc
-        other_doc = element._doc
-        doc.lock_write_with(other_doc)
+        while True:
+            doc = _documentOf(self)
+            other_doc = _documentOf(element)
+            doc.lock_write_with(other_doc)
+            if _isDocumentOf(self, doc) and _isDocumentOf(element, other_doc):
+                break
+            doc.unlock_write_with(other_doc)
         try:
             c_node = element._c_node
             if c_node.parent is not self._c_node:
@@ -1412,7 +1572,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
             tree.xmlUnlinkNode(c_node)
             _moveTail(c_next, c_node)
             # fix namespace declarations
-            moveNodeToDocument(self._doc, c_node.doc, c_node)
+            moveNodeToDocument(doc, doc, c_node.doc, c_node)
         finally:
             doc.unlock_write_with(other_doc)
 
@@ -1430,9 +1590,13 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         _assertValidNode(self)
         _assertValidNode(old_element)
         _assertValidNode(new_element)
-        old_doc = old_element._doc
-        new_doc = new_element._doc
-        old_doc.lock_write_with(new_doc)
+        while True:
+            old_doc = _documentOf(old_element)
+            new_doc = _documentOf(new_element)
+            old_doc.lock_write_with(new_doc)
+            if _isDocumentOf(old_element, old_doc) and _isDocumentOf(new_element, new_doc):
+                break
+            old_doc.unlock_write_with(new_doc)
         try:
             c_old_node = old_element._c_node
             if c_old_node.parent is not self._c_node:
@@ -1450,11 +1614,11 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
                 tree.xmlReplaceNode(c_old_node, c_new_node)
                 _moveTail(c_new_next, c_new_node)
                 _moveTail(c_old_next, c_old_node)
-                moveNodeToDocument(self._doc, c_source_doc, c_new_node)
+                moveNodeToDocument(self._doc, new_doc, c_source_doc, c_new_node)
             finally:
                 _unlockDict(names_dict)
             # fix namespace declarations
-            moveNodeToDocument(self._doc, c_old_node.doc, c_old_node)
+            moveNodeToDocument(old_doc, old_doc, c_old_node.doc, c_old_node)
         finally:
             old_doc.unlock_write_with(new_doc)
 
@@ -1467,8 +1631,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
             if tag is not None:
                 return tag
             _assertValidNode(self)
-            doc = self._doc
-            doc.lock_read()
+            doc = _readLockedDocument(self)
             try:
                 with cython.critical_section(self):
                     tag = self._tag
@@ -1489,8 +1652,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
             else:
                 if not _xmlTagNameIsValid(name):
                     raise _buildXmlTagInvalidError(name)
-            doc = self._doc
-            doc.lock_write()
+            doc = _writeLockedDocument(self)
             try:
                 names_dict = doc.lock_dict()
                 tree.xmlNodeSetName(self._c_node, _xcstr(name))
@@ -1516,8 +1678,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         """
         def __get__(self):
             _assertValidNode(self)
-            doc = self._doc
-            doc.lock_read()
+            doc = _readLockedDocument(self)
             try:
                 return _collectText(self._c_node.children)
             finally:
@@ -1526,8 +1687,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         def __set__(self, value):
             _assertValidNode(self)
             is_qname: cython.bint = type(value) is not str and isinstance(value, QName)
-            doc = self._doc
-            doc.lock_write()
+            doc = _writeLockedDocument(self)
             try:
                 if is_qname:
                     value = _resolveQNameText(self, value).decode('utf8')
@@ -1546,8 +1706,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         """
         def __get__(self):
             _assertValidNode(self)
-            doc = self._doc
-            doc.lock_read()
+            doc = _readLockedDocument(self)
             try:
                 return _collectText(self._c_node.next)
             finally:
@@ -1555,8 +1714,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
 
         def __set__(self, value):
             _assertValidNode(self)
-            doc = self._doc
-            doc.lock_write()
+            doc = _writeLockedDocument(self)
             try:
                 _setTailText(self._c_node, value)
             finally:
@@ -1571,8 +1729,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
     def prefix(self):
         """Namespace prefix or None.
         """
-        doc = self._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self)
         try:
             if self._c_node.ns is not NULL:
                 if self._c_node.ns.prefix is not NULL:
@@ -1587,8 +1744,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         """
         def __get__(self):
             _assertValidNode(self)
-            doc = self._doc
-            doc.lock_read()
+            doc = _readLockedDocument(self)
             with cython.critical_section(self):
                 c_line = tree.xmlGetLineNo(self._c_node)
             doc.unlock_read()
@@ -1614,8 +1770,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         Note that changing the returned dict has no effect on the Element.
         """
         _assertValidNode(self)
-        doc = self._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self)
         try:
             return _build_nsmap(self._c_node)
         finally:
@@ -1636,8 +1791,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         def __get__(self):
             cdef xmlChar* c_base
             _assertValidNode(self)
-            doc = self._doc
-            doc.lock_read()
+            doc = _readLockedDocument(self)
             result = tree.xmlNodeGetBaseSafe(self._doc._c_doc, self._c_node, &c_base)
             doc.unlock_read()
 
@@ -1658,8 +1812,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
             else:
                 url = _encodeFilename(url)
                 c_base = _xcstr(url)
-            doc = self._doc
-            doc.lock_write()
+            doc = _writeLockedDocument(self)
             names_dict = doc.lock_dict()
             result = tree.xmlNodeSetBase(self._c_node, c_base)
             _unlockDict(names_dict)
@@ -1685,8 +1838,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         if isinstance(x, slice):
             # slicing
             is_full_slice: cython.bint = _isFullSlice(<slice>x)
-            doc = self._doc
-            doc.lock_read()
+            doc = _readLockedDocument(self)
             try:
                 if is_full_slice:
                     return _collectChildren(self)
@@ -1712,8 +1864,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
             return result
         else:
             # indexing
-            doc = self._doc
-            doc.lock_read()
+            doc = _readLockedDocument(self)
             try:
                 c_node = _findChild(self._c_node, x)
                 if c_node is NULL:
@@ -1728,8 +1879,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         Returns the number of subelements.
         """
         _assertValidNode(self)
-        doc = self._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self)
         count = _countElements(self._c_node.children)
         doc.unlock_read()
         return count
@@ -1745,8 +1895,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
             )
         # emulate old behaviour
         _assertValidNode(self)
-        doc = self._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self)
         has_child = _hasChild(self._c_node)
         doc.unlock_read()
         return has_child
@@ -1782,8 +1931,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         _assertValidNode(self)
         _assertValidNode(child)
 
-        doc = self._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self)
         try:
             c_child = child._c_node
             if c_child.parent is not self._c_node:
@@ -1869,8 +2017,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         Gets an element attribute.
         """
         _assertValidNode(self)
-        doc = self._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self)
         try:
             return _getAttributeValue(self, key, default)
         finally:
@@ -1883,8 +2030,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         arbitrary order (just like for an ordinary Python dictionary).
         """
         _assertValidNode(self)
-        doc = self._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self)
         try:
             return _collectAttributes(self._c_node, 1)
         finally:
@@ -1897,8 +2043,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         attributes are returned in an arbitrary order.
         """
         _assertValidNode(self)
-        doc = self._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self)
         try:
             return _collectAttributes(self._c_node, 2)
         finally:
@@ -1911,8 +2056,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         an arbitrary order.
         """
         _assertValidNode(self)
-        doc = self._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self)
         try:
             return _collectAttributes(self._c_node, 3)
         finally:
@@ -1929,8 +2073,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
           ``list(element)`` or simply iterate over elements.
         """
         _assertValidNode(self)
-        doc = self._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self)
         try:
             return _collectChildren(self)
         finally:
@@ -1943,10 +2086,10 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         """
         cdef xmlNode* c_node
         #_assertValidNode(self) # not needed
-        if self._c_node is NULL or self._c_node.parent is NULL:
+        if self._c_node is NULL:
             return None
-        doc = self._doc
-        doc.lock_read()
+        # Other threads may change '.parent', so it can only be read under the lock.
+        doc = _readLockedDocument(self)
         try:
             c_node = _parentElement(self._c_node)
             if c_node is NULL:
@@ -1969,8 +2112,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         cdef xmlNode* c_parent
         _assertValidNode(self)
 
-        doc = self._doc
-        doc.lock_write()
+        doc = _writeLockedDocument(self)
         try:
             c_node = self._c_node
             c_parent = c_node.parent
@@ -1998,8 +2140,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         cdef xmlNode* c_parent
         _assertValidNode(self)
 
-        doc = self._doc
-        doc.lock_write()
+        doc = _writeLockedDocument(self)
         try:
             c_node = self._c_node
             c_parent = c_node.parent
@@ -2020,10 +2161,10 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         """
         cdef xmlNode* c_node
         #_assertValidNode(self) # not needed
-        if self._c_node is NULL or self._c_node.next is NULL:
+        if self._c_node is NULL:
             return None
-        doc = self._doc
-        doc.lock_read()
+        # Other threads may change '.next', so it can only be read under the lock.
+        doc = _readLockedDocument(self)
         try:
             c_node = _nextElement(self._c_node)
             if c_node is NULL:
@@ -2039,10 +2180,10 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         """
         cdef xmlNode* c_node
         #_assertValidNode(self) # not needed
-        if self._c_node is NULL or self._c_node.prev is NULL:
+        if self._c_node is NULL:
             return None
-        doc = self._doc
-        doc.lock_read()
+        # Other threads may change '.prev', so it can only be read under the lock.
+        doc = _readLockedDocument(self)
         try:
             c_node = _previousElement(self._c_node)
             if c_node is NULL:
@@ -2197,8 +2338,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         Creates a new element associated with the same document.
         """
         _assertValidDoc(self._doc)
-        doc = self._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self)
         try:
             return _makeElement(
                 _tag, NULL, self._doc,
@@ -2316,6 +2456,7 @@ cdef _Element _elementFactory(_Document doc, xmlNode* c_node):
             proxy = getProxy(c_node)
             if proxy is not None:
                 return proxy
+            _replaceUnusableProxy(doc, c_node)
 
         _registerProxy(result, doc, c_node)
     finally:
@@ -2381,8 +2522,7 @@ cdef class __ContentOnlyElement(_Element):
 
 
 cdef _get_node_content(element: _Element):
-    doc = element._doc
-    doc.lock_read()
+    doc = _readLockedDocument(element)
     try:
         return funicodeOrEmpty(element._c_node.content)
     finally:
@@ -2397,8 +2537,7 @@ cdef int _set_node_content(element: _Element, bytes value) noexcept:
         c_text = _xcstr(value)
         length = len(value)
 
-    doc = element._doc
-    doc.lock_write()
+    doc = _writeLockedDocument(element)
     result = tree.xmlNodeSetContentLen(element._c_node, c_text, length)  # 'Py_ssize_t length'
     doc.unlock_write()
     return result
@@ -2432,8 +2571,7 @@ cdef class _ProcessingInstruction(__ContentOnlyElement):
         # not in ElementTree
         def __get__(self):
             _assertValidNode(self)
-            doc = self._doc
-            doc.lock_read()
+            doc = _readLockedDocument(self)
             try:
                 return funicode(self._c_node.name)
             finally:
@@ -2443,8 +2581,7 @@ cdef class _ProcessingInstruction(__ContentOnlyElement):
             _assertValidNode(self)
             value = _as_pi_target(value)
             c_text = _xcstr(value)
-            doc = self._doc
-            doc.lock_write()
+            doc = _writeLockedDocument(self)
             names_dict = doc.lock_dict()
             tree.xmlNodeSetName(self._c_node, c_text)
             _unlockDict(names_dict)
@@ -2500,8 +2637,7 @@ cdef class _Entity(__ContentOnlyElement):
         # not in ElementTree
         def __get__(self):
             _assertValidNode(self)
-            doc = self._doc
-            doc.lock_read()
+            doc = _readLockedDocument(self)
             try:
                 return funicode(self._c_node.name)
             finally:
@@ -2510,8 +2646,7 @@ cdef class _Entity(__ContentOnlyElement):
         def __set__(self, value):
             _assertValidNode(self)
             value_utf = _as_entity_name(value)
-            doc = self._doc
-            doc.lock_write()
+            doc = _writeLockedDocument(self)
             names_dict = doc.lock_dict()
             tree.xmlNodeSetName(self._c_node, _xcstr(value_utf))
             _unlockDict(names_dict)
@@ -2520,8 +2655,7 @@ cdef class _Entity(__ContentOnlyElement):
     @property
     def text(self):
         _assertValidNode(self)
-        doc = self._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self)
         try:
             name = funicode(self._c_node.name)
         finally:
@@ -2779,8 +2913,7 @@ cdef public class _ElementTree [ type LxmlElementTreeType,
                 raise ValueError("Cannot enable XML declaration in C14N")
 
             if method == 'c14n':
-                doc = self._context_node._doc
-                doc.lock_read()
+                doc = _readLockedDocument(self._context_node)
                 try:
                     _tofilelikeC14N(file, self._context_node, exclusive, with_comments,
                                     compression, inclusive_ns_prefixes)
@@ -2825,8 +2958,7 @@ cdef public class _ElementTree [ type LxmlElementTreeType,
                 DeprecationWarning)
             doctype = docstring
 
-        doc = self._context_node._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._context_node)
         try:
             _tofilelike(file, self._context_node, encoding, doctype, method,
                         write_declaration, 1, pretty_print, with_tail,
@@ -2906,8 +3038,7 @@ cdef public class _ElementTree [ type LxmlElementTreeType,
         if element._doc is not root._doc:
             raise ValueError, "Element is not in this tree"
 
-        doc = root._doc
-        doc.lock_read()
+        doc = _readLockedDocument(root)
         try:
             return self._getelementpath(root, element)
         finally:
@@ -3212,8 +3343,7 @@ cdef public class _ElementTree [ type LxmlElementTreeType,
         if compression is None or compression < 0:
             compression = 0
 
-        doc = self._context_node._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._context_node)
         try:
             _tofilelikeC14N(file, self._context_node, exclusive, with_comments,
                             compression, inclusive_ns_prefixes)
@@ -3252,8 +3382,7 @@ cdef class _Attrib:
     # MANIPULATORS
     def __setitem__(self, key, value):
         _assertValidNode(self._element)
-        doc = self._element._doc
-        doc.lock_write()
+        doc = _writeLockedDocument(self._element)
         try:
             _setAttributeValue(self._element, key, value)
         finally:
@@ -3261,8 +3390,7 @@ cdef class _Attrib:
 
     def __delitem__(self, key):
         _assertValidNode(self._element)
-        doc = self._element._doc
-        doc.lock_write()
+        doc = _writeLockedDocument(self._element)
         try:
             _delAttribute(self._element, key)
         finally:
@@ -3272,8 +3400,7 @@ cdef class _Attrib:
         _assertValidNode(self._element)
         if isinstance(sequence_or_dict, (dict, _Attrib)):
             sequence_or_dict = sequence_or_dict.items()
-        doc = self._element._doc
-        doc.lock_write()
+        doc = _writeLockedDocument(self._element)
         try:
             for key, value in sequence_or_dict:
                 _setAttributeValue(self._element, key, value)
@@ -3284,8 +3411,7 @@ cdef class _Attrib:
         if len(default) > 1:
             raise TypeError, f"pop expected at most 2 arguments, got {len(default)+1}"
         _assertValidNode(self._element)
-        doc = self._element._doc
-        doc.lock_write()
+        doc = _writeLockedDocument(self._element)
         try:
             result = _getAttributeValue(self._element, key, None)
             if result is None:
@@ -3300,8 +3426,7 @@ cdef class _Attrib:
 
     def clear(self):
         _assertValidNode(self._element)
-        doc = self._element._doc
-        doc.lock_write()
+        doc = _writeLockedDocument(self._element)
         c_attrs = self._element._c_node.properties
         if c_attrs:
             self._element._c_node.properties = NULL
@@ -3311,8 +3436,7 @@ cdef class _Attrib:
     # ACCESSORS
     def __repr__(self):
         _assertValidNode(self._element)
-        doc = self._element._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._element)
         try:
             attributes = _collectAttributes(self._element._c_node, 3)
         finally:
@@ -3321,8 +3445,7 @@ cdef class _Attrib:
 
     def __copy__(self):
         _assertValidNode(self._element)
-        doc = self._element._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._element)
         try:
             attributes = _collectAttributes(self._element._c_node, 3)
         finally:
@@ -3331,8 +3454,7 @@ cdef class _Attrib:
 
     def __deepcopy__(self, memo):
         _assertValidNode(self._element)
-        doc = self._element._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._element)
         try:
             attributes = _collectAttributes(self._element._c_node, 3)
         finally:
@@ -3341,8 +3463,7 @@ cdef class _Attrib:
 
     def __getitem__(self, key):
         _assertValidNode(self._element)
-        doc = self._element._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._element)
         try:
             result = _getAttributeValue(self._element, key, None)
         finally:
@@ -3355,8 +3476,7 @@ cdef class _Attrib:
         _assertValidNode(self._element)
         cdef xmlAttr* c_attr
 
-        doc = self._element._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._element)
         c_attr = self._element._c_node.properties
         while c_attr is not NULL:
             if c_attr.type == tree.XML_ATTRIBUTE_NODE:
@@ -3370,8 +3490,7 @@ cdef class _Attrib:
         cdef xmlAttr* c_attr
         cdef Py_ssize_t count = 0
 
-        doc = self._element._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._element)
         c_attr = self._element._c_node.properties
         while c_attr is not NULL:
             count += (c_attr.type == tree.XML_ATTRIBUTE_NODE)
@@ -3381,8 +3500,7 @@ cdef class _Attrib:
 
     def get(self, key, default=None):
         _assertValidNode(self._element)
-        doc = self._element._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._element)
         try:
             return _getAttributeValue(self._element, key, default)
         finally:
@@ -3390,8 +3508,7 @@ cdef class _Attrib:
 
     def keys(self):
         _assertValidNode(self._element)
-        doc = self._element._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._element)
         try:
             return _collectAttributes(self._element._c_node, 1)
         finally:
@@ -3399,8 +3516,7 @@ cdef class _Attrib:
 
     def __iter__(self):
         _assertValidNode(self._element)
-        doc = self._element._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._element)
         try:
             attributes = _collectAttributes(self._element._c_node, 1)
         finally:
@@ -3409,8 +3525,7 @@ cdef class _Attrib:
 
     def iterkeys(self):
         _assertValidNode(self._element)
-        doc = self._element._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._element)
         try:
             attributes = _collectAttributes(self._element._c_node, 1)
         finally:
@@ -3419,8 +3534,7 @@ cdef class _Attrib:
 
     def values(self):
         _assertValidNode(self._element)
-        doc = self._element._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._element)
         try:
             return _collectAttributes(self._element._c_node, 2)
         finally:
@@ -3428,8 +3542,7 @@ cdef class _Attrib:
 
     def itervalues(self):
         _assertValidNode(self._element)
-        doc = self._element._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._element)
         try:
             attributes = _collectAttributes(self._element._c_node, 2)
         finally:
@@ -3438,8 +3551,7 @@ cdef class _Attrib:
 
     def items(self):
         _assertValidNode(self._element)
-        doc = self._element._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._element)
         try:
             return _collectAttributes(self._element._c_node, 3)
         finally:
@@ -3447,8 +3559,7 @@ cdef class _Attrib:
 
     def iteritems(self):
         _assertValidNode(self._element)
-        doc = self._element._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._element)
         try:
             attributes = _collectAttributes(self._element._c_node, 3)
         finally:
@@ -3463,8 +3574,7 @@ cdef class _Attrib:
         _assertValidNode(self._element)
         cdef xmlNode* c_node
         ns, tag = _getNsTag(key)
-        doc = self._element._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._element)
         try:
             c_node = self._element._c_node
             c_href = <const_xmlChar*>NULL if ns is None else _xcstr(ns)
@@ -3504,8 +3614,7 @@ cdef class _AttribIterator:
         cdef Py_ssize_t index
         if self._node is None:
             raise StopIteration
-        doc = self._node._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._node)
         try:
             c_attr = self._node._c_node.properties
             index = self._index
@@ -3584,8 +3693,7 @@ cdef public class _ElementIterator(_ElementTagMatcher) [
 
     cdef void _storeNext(self, _Element node):
         cdef xmlNode* c_node
-        doc = self._node._doc
-        doc.lock_read()
+        doc = _readLockedDocument(self._node)
         try:
             c_node = self._next_element(node._c_node)
             while c_node is not NULL and \
@@ -3840,8 +3948,7 @@ def SubElement(_Element _parent not None, _tag,
     Subelement factory.  This function creates an element instance, and
     appends it to an existing element.
     """
-    doc = _parent._doc
-    doc.lock_write()
+    doc = _writeLockedDocument(_parent)
     try:
         return _makeSubElement(
             _parent, _tag,
@@ -4017,8 +4124,7 @@ def indent(tree, space="  ", *, Py_ssize_t level=0):
 
     space = _utf8(space)
     indent = b"\n" + level * space
-    doc = root._doc
-    doc.lock_write()
+    doc = _writeLockedDocument(root)
     try:
         if _hasChild(root._c_node):
             _indent_children(root._c_node, 1, space, [indent, indent + space])
