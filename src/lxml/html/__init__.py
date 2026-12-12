@@ -320,54 +320,6 @@ class HtmlMixin:
         if label is not None:
             del label.attrib['for']
 
-    def drop_tree(self):
-        """
-        Removes this element from the tree, including its children and
-        text.  The tail text is joined to the previous element or
-        parent.
-        """
-        parent = self.getparent()
-        assert parent is not None
-        if self.tail:
-            previous = self.getprevious()
-            if previous is None:
-                parent.text = (parent.text or '') + self.tail
-            else:
-                previous.tail = (previous.tail or '') + self.tail
-        parent.remove(self)
-
-    def drop_tag(self):
-        """
-        Remove the tag, but not its children or text.  The children and text
-        are merged into the parent.
-
-        Example::
-
-            >>> h = fragment_fromstring('<div>Hello <b>World!</b></div>')
-            >>> h.find('.//b').drop_tag()
-            >>> print(tostring(h, encoding='unicode'))
-            <div>Hello World!</div>
-        """
-        parent = self.getparent()
-        assert parent is not None
-        previous = self.getprevious()
-        if self.text and isinstance(self.tag, str):
-            # not a Comment, etc.
-            if previous is None:
-                parent.text = (parent.text or '') + self.text
-            else:
-                previous.tail = (previous.tail or '') + self.text
-        if self.tail:
-            if len(self):
-                last = self[-1]
-                last.tail = (last.tail or '') + self.tail
-            elif previous is None:
-                parent.text = (parent.text or '') + self.tail
-            else:
-                previous.tail = (previous.tail or '') + self.tail
-        index = parent.index(self)
-        parent[index:index+1] = self[:]
-
     def find_rel_links(self, rel):
         """
         Find any links like ``<a rel="{rel}">...</a>``; returns a list of elements.
@@ -533,9 +485,9 @@ class HtmlMixin:
                             value = urljoin(codebase, value)
                         yield (el, 'archive', value, match.start())
             else:
-                for attrib in link_attrs:
-                    if attrib in attribs:
-                        yield (el, attrib, attribs[attrib], 0)
+                for attr_name in attribs:
+                    if attr_name in link_attrs:
+                        yield (el, attr_name, attribs[attr_name], 0)
             if tag == 'meta':
                 http_equiv = attribs.get('http-equiv', '').lower()
                 if http_equiv == 'refresh':
@@ -1810,22 +1762,19 @@ def xhtml_to_html(xhtml):
         el.tag = el.tag[prefix_len:]
 
 
-# This isn't a general match, but it's a match for what libxml2
-# specifically serialises:
-__str_replace_meta_content_type = re.compile(
-    r'<meta http-equiv="Content-Type"[^>]*>').sub
-__bytes_replace_meta_content_type = re.compile(
-    br'<meta http-equiv="Content-Type"[^>]*>').sub
+# Sentinel for the deprecated include_meta_content_type option of tostring(),
+# so that passing it stays a no-op instead of becoming an error.
+_UNUSED = object()
 
 
-def tostring(doc, pretty_print=False, include_meta_content_type=False,
+def tostring(doc, pretty_print=False, include_meta_content_type=_UNUSED,
              encoding=None, method="html", with_tail=True, doctype=None):
     """Return an HTML string representation of the document.
 
-    Note: if include_meta_content_type is true this will create a
-    ``<meta http-equiv="Content-Type" ...>`` tag in the head;
-    regardless of the value of include_meta_content_type any existing
-    ``<meta http-equiv="Content-Type" ...>`` tag will be removed
+    Note: the ``include_meta_content_type`` option is deprecated and no
+    longer has an effect.  Existing ``<meta http-equiv="Content-Type" ...>``
+    tags are serialised like any other element, and none is generated.  Set
+    or remove them in the tree before serialising if you need to.
 
     The ``encoding`` argument controls the output encoding (defaults to
     ASCII, with &#...; character references for any characters outside
@@ -1881,15 +1830,16 @@ def tostring(doc, pretty_print=False, include_meta_content_type=False,
         <!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd">
         <html><body><p>Hello<br>world!</p></body></html>
     """
-    html = etree.tostring(doc, method=method, pretty_print=pretty_print,
+    if include_meta_content_type is not _UNUSED:
+        import warnings
+        warnings.warn(
+            "The 'include_meta_content_type' option of lxml.html.tostring() no longer has "
+            "any effect and will eventually be removed.  Content-Type meta tags in the tree "
+            "are now serialised like any other element.",
+            DeprecationWarning, stacklevel=2)
+    return etree.tostring(doc, method=method, pretty_print=pretty_print,
                           encoding=encoding, with_tail=with_tail,
                           doctype=doctype)
-    if method == 'html' and not include_meta_content_type:
-        if isinstance(html, str):
-            html = __str_replace_meta_content_type('', html)
-        else:
-            html = __bytes_replace_meta_content_type(b'', html)
-    return html
 
 
 tostring.__doc__ = __fix_docstring(tostring.__doc__)
