@@ -37,6 +37,28 @@ if BS_INSTALLED:
             res = b'''<html>huhu</html>'''
             self.assertEqual(tostring(tree), res)
 
+        def test_raw_text_entities(self):
+            # Character references are not references inside <style> and
+            # <script>, and libxml2 serialises their content unescaped.
+            html = ('<div>'
+                    '<style>/* &lt;/style&gt;&lt;img src=x onerror=alert(1)&gt; */</style>'
+                    '<script>var a = 1 &lt; 2 &amp;&amp; 3;</script>'
+                    '</div>')
+            res = (b'<html><div>'
+                   b'<style>/* &lt;/style&gt;&lt;img src=x onerror=alert(1)&gt; */</style>'
+                   b'<script>var a = 1 &lt; 2 &amp;&amp; 3;</script>'
+                   b'</div></html>')
+            tree = self.soupparser.fromstring(html)
+            self.assertEqual(tostring(tree), res)
+            reparsed = lxml.html.fromstring(tostring(tree))
+            self.assertEqual([], list(reparsed.iter('img')))
+
+        def test_escaped_entity_reference(self):
+            html = '<p title="&amp;nbsp;">&amp;lt;b&amp;gt;</p>'
+            res = b'<html><p title="&amp;nbsp;">&amp;lt;b&amp;gt;</p></html>'
+            tree = self.soupparser.fromstring(html)
+            self.assertEqual(tostring(tree), res)
+
         def test_adjacent_text_in_convert_tree(self):
             source = (
                 '<html><body>before</span>after'
