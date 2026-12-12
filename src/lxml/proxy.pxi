@@ -84,10 +84,10 @@ cdef inline int _unregisterProxy(_Element proxy) except -1:
 ################################################################################
 # temporarily make a node the root node of its document
 
-cdef xmlDoc* _fakeRootDoc(xmlDoc* c_base_doc, xmlNode* c_node) except NULL:
-    return _plainFakeRootDoc(c_base_doc, c_node, 1)
+cdef xmlDoc* _fakeRootDoc(_Document base_doc, xmlNode* c_node) except NULL:
+    return _plainFakeRootDoc(base_doc, c_node, 1)
 
-cdef xmlDoc* _plainFakeRootDoc(xmlDoc* c_base_doc, xmlNode* c_node,
+cdef xmlDoc* _plainFakeRootDoc(_Document base_doc, xmlNode* c_node,
                                bint with_siblings) except NULL:
     # build a temporary document that has the given node as root node
     # note that copy and original must not be modified during its lifetime!!
@@ -96,6 +96,7 @@ cdef xmlDoc* _plainFakeRootDoc(xmlDoc* c_base_doc, xmlNode* c_node,
     cdef xmlNode* c_root
     cdef xmlNode* c_new_root
     cdef xmlDoc*  c_doc
+    cdef xmlDoc* c_base_doc = base_doc._c_doc
     if with_siblings or (c_node.prev is NULL and c_node.next is NULL):
         c_root = tree.xmlDocGetRootElement(c_base_doc)
         if c_root is c_node:
@@ -103,7 +104,10 @@ cdef xmlDoc* _plainFakeRootDoc(xmlDoc* c_base_doc, xmlNode* c_node,
             return c_base_doc
 
     c_doc  = _copyDoc(c_base_doc, 0)                   # non recursive!
+    # The copy uses the names dict of the base document.
+    names_dict = base_doc.lock_dict()
     c_new_root = tree.xmlDocCopyNode(c_node, c_doc, 2) if c_doc is not NULL else NULL # non recursive!
+    _unlockDict(names_dict)
     if c_new_root is NULL:
         raise MemoryError()
     tree.xmlDocSetRootElement(c_doc, c_new_root)
