@@ -65,6 +65,10 @@ Bugs fixed
   references, the decoded text was serialised unescaped and could inject markup.
   Patches by Nayana-Naik73.
 
+* LP#2175572: ``XMLSchema(attribute_defaults=True)`` added the default attributes to the
+  validated document while holding only its read lock, racing with concurrent readers.
+  Patch by Pierre-Yves Le Borgne.
+
 * Parsing from a file path in the soupparser did not close the file it opened.
 
 * LP#2175761: Resolvers that returned a string with a ``base_url`` leaked a copy of the URL with
