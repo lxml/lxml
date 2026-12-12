@@ -611,6 +611,40 @@ class ThreadingTestCase(HelperTestCase):
 
         self._run_threads(8, parse)
 
+    def test_concurrent_first_parse_and_tree_changes(self):
+        # Tree changes look up the names dict of the parser of their document,
+        # while the first parse in another thread creates the parser context.
+        etree = self.etree
+        parsers = []
+        for _ in range(50):
+            parser = etree.XMLParser()
+            parser.feed('<root/>')
+            parsers.append((parser, parser.close()))  # a document of the feed parser context
+        sync = threading.Barrier(2)
+
+        def in_steps(step):
+            def run():
+                try:
+                    for parser, root in parsers:
+                        sync.wait()
+                        step(parser, root)
+                except BaseException:
+                    sync.abort()  # let the other thread fail instead of waiting forever
+                    raise
+            return run
+
+        def parse(parser, root):
+            self.assertEqual('parsed', etree.fromstring('<parsed/>', parser).tag)
+
+        def change(parser, root):
+            for _ in range(10):
+                etree.SubElement(root, 'child')
+            self.assertGreater(parser.dict_size, 0)
+
+        self._run_threads(1, in_steps(parse), main_func=in_steps(change))
+        for _, root in parsers:
+            self.assertEqual(['child'] * 10, [el.tag for el in root])
+
     def test_concurrent_navigation_while_moving(self):
         root = self.etree.XML('<root><a><p1/><moving/><p2/></a><b><q1/><q2/></b></root>')
         a, b = root
