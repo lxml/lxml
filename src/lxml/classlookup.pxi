@@ -154,7 +154,7 @@ cdef class PIBase(_ProcessingInstruction):
         doc = _documentFactory(c_doc, None)
         doc.initDict()
 
-        self._c_node = _createPI(c_doc, _xcstr(target), _xcstr(text))
+        self._c_node = _createPI(doc, _xcstr(target), _xcstr(text))
         if self._c_node is NULL:
             raise MemoryError()
         tree.xmlAddChild(<xmlNode*>c_doc, self._c_node)

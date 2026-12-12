@@ -1,7 +1,9 @@
 import doctest
 import sys
 import unittest
+import warnings
 from lxml import etree, html
+
 
 class TestBasicFeatures(unittest.TestCase):
     def test_various_mixins(self):
@@ -69,6 +71,42 @@ class TestBasicFeatures(unittest.TestCase):
         """)
         self.assertIsNone(doc.head)
         self.assertIsNone(doc.body)
+
+    def test_tostring_meta_content_type(self):
+        # Content-Type meta tags are serialised like any other element now.
+        source = (
+            '<html><head><meta http-equiv="Content-Type" content="text/html">'
+            '<title>t</title></head><body><p>x</p></body></html>')
+        doc = html.fromstring(source)
+        self.assertEqual(html.tostring(doc), source.encode())
+        self.assertEqual(html.tostring(doc, encoding='unicode'), source)
+
+    def test_tostring_meta_content_type_in_text(self):
+        # Text that only looks like a Content-Type meta tag must be written
+        # out unchanged, which the removal could not guarantee: libxml2
+        # writes comments and style/script content unescaped, so the regex
+        # matched the text inside them and cut everything up to the next '>',
+        # which can be the element's own end tag.
+        source = (
+            '<div><style>p{}<meta http-equiv="Content-Type"</style>'
+            '<!--</style><img src=x onerror=alert(1)>-->'
+            '<script>var m = \'<meta http-equiv="Content-Type" content="">\';</script>'
+            '</div>')
+        div = html.fromstring(source)
+        self.assertIsNone(div.find('.//img'))
+        self.assertEqual(html.tostring(div, encoding='unicode'), source)
+        self.assertEqual(html.tostring(div), source.encode())
+
+    def test_tostring_include_meta_content_type_deprecated(self):
+        source = '<div><meta http-equiv="Content-Type" content="text/html"></div>'
+        div = html.fromstring(source)
+        for value in (True, False):
+            with warnings.catch_warnings(record=True) as logged:
+                warnings.simplefilter('always')
+                result = html.tostring(div, include_meta_content_type=value)
+            self.assertEqual(result, source.encode())
+            self.assertEqual(len(logged), 1)
+            self.assertIs(logged[0].category, DeprecationWarning)
 
     def test_drop_tag_text_tail_and_children(self):
         doc = html.fromstring(
@@ -214,6 +252,7 @@ class TestBasicFeatures(unittest.TestCase):
         self.assertEqual(
             html.tostring(doc, encoding='unicode'),
             '<div>%sx%s%s<s>z</s>%s</div>' % (ws, ws, ws, ws))
+
 
 def test_suite():
     suite = unittest.TestSuite()
