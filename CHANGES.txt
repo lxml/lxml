@@ -55,6 +55,10 @@ Bugs fixed
   Operations that look up or add names in that dictionary now wait while the parser is parsing.
   Patch by Pierre-Yves Le Borgne.
 
+* LP#2175570: ``Element.extend()`` with elements from several documents could release
+  the target's document lock too early or deadlock with other threads since lxml 7.0.
+  Patch by Pierre-Yves Le Borgne.
+
 * GH#545: ``lxml.html.fill_form()`` now selects the matching ``<option>`` of a single-valued ``<select>``
   instead of setting a ``value`` attribute on the ``<select>`` element.
   Patch by Alex Castillo Gonzalez.
