@@ -122,6 +122,10 @@ Bugs fixed
   concurrent calls of ``XMLID()``, could also crash.
   Patch by Pierre-Yves Le Borgne.
 
+* ``htmldiff()`` and ``html_annotate()`` in ``lxml.html.diff`` wrote comments and processing instructions
+  into their output as text like ``<<cyfunction comment at 0x...>>``.
+  They are not rendered, and are now left out of the diff.
+
 Other changes
 -------------
 
