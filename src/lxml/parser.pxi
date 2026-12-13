@@ -858,9 +858,10 @@ cdef class _ParserContext(_ResolverContext):
         current_tid = python.PyThread_get_thread_ident() + 1  # allow 0 == no thread
         if self._lock_owner_tid == current_tid:
             raise RuntimeError("Parser is already used by this thread. Raising to prevent deadlock.")
-        # Lock the dict first: its owner may start a parser run, e.g. in XInclude.
-        owns_dict = self._dict.lock_owned()
+        # Wait for the parser before owning the dict: a parser run releases the dict while
+        # resolvers and file-like objects run, and must be able to own it again.
         self._lock.acquire()
+        owns_dict = self._dict.lock_owned()
         self._lock_owner_tid = current_tid
         self._owns_dict = owns_dict
         self._error_log.clear()
