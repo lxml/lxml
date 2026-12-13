@@ -189,11 +189,16 @@ class ElementTreeProducer:
         self._content_handler.startDocument()
 
         element = self._element
+        # Only skip over comments at document level, not around a subtree.
         if hasattr(element, 'getprevious'):
             siblings = []
             sibling = element.getprevious()
-            while getattr(sibling, 'tag', None) is ProcessingInstruction:
-                siblings.append(sibling)
+            while sibling is not None:
+                tag = getattr(sibling, 'tag', None)
+                if tag is ProcessingInstruction:
+                    siblings.append(sibling)
+                elif tag is not Comment or sibling.getparent() is not None:
+                    break
                 sibling = sibling.getprevious()
             for sibling in siblings[::-1]:
                 self._recursive_saxify(sibling, {})
@@ -202,8 +207,12 @@ class ElementTreeProducer:
 
         if hasattr(element, 'getnext'):
             sibling = element.getnext()
-            while getattr(sibling, 'tag', None) is ProcessingInstruction:
-                self._recursive_saxify(sibling, {})
+            while sibling is not None:
+                tag = getattr(sibling, 'tag', None)
+                if tag is ProcessingInstruction:
+                    self._recursive_saxify(sibling, {})
+                elif tag is not Comment or sibling.getparent() is not None:
+                    break
                 sibling = sibling.getnext()
 
         self._content_handler.endDocument()
