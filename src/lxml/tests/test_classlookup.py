@@ -193,6 +193,24 @@ class ClassLookupTestCase(HelperTestCase):
         self.assertEqual("default pi", root[0].FIND_ME)
         self.assertEqual("default comment", root[1].FIND_ME)
 
+    def test_default_class_lookup_pull_parser_reused(self):
+        # All documents of a pull parser belong to it, not only the first one.
+        class TestElement(etree.ElementBase):
+            FIND_ME = "default element"
+
+        parser = etree.XMLPullParser(events=('start',))
+        parser.set_element_class_lookup(
+            etree.ElementDefaultClassLookup(element=TestElement))
+
+        for i in range(3):
+            parser.feed(f"<root{i}><child/></root{i}>")
+            root = parser.close()
+            self.assertEqual(
+                [(f'root{i}', "default element"), ('child', "default element")],
+                [(el.tag, el.FIND_ME) for _, el in parser.read_events()])
+            self.assertEqual("default element", root.FIND_ME)
+            self.assertIs(parser, root.getroottree().parser)
+
     def test_evil_class_lookup(self):
         class MyLookup(etree.CustomElementClassLookup):
             def lookup(self, t, d, ns, name):

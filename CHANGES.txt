@@ -73,6 +73,11 @@ Bugs fixed
 
 * LP#2165904: Content of PIs and comments set through their ``.text`` property was not validated.
 
+* Pull parsers that collect parse events created all documents after the first one
+  for the default parser instead of themselves, so that these documents did not use
+  the element class lookup of the parser.
+  Patch by Pierre-Yves Le Borgne.
+
 * Pull parsers with a parser target failed on comments and processing instructions
   when collecting ``comment`` or ``pi`` events since lxml 6.2.0.
   Patch by Pierre-Yves Le Borgne.
