@@ -711,6 +711,8 @@ cdef void _handleSaxEnd(void* ctxt, const_xmlChar* c_localname,
             context._origSaxEnd(c_ctxt, c_localname, c_prefix, c_namespace)
             node = None
         _pushSaxEndEvent(context, c_namespace, c_localname, node)
+        # Only _handleSaxStart() and _handleSaxTargetStart() push the declared namespaces.
+        _pushSaxNsEndEvents(context)
     except:
         context._handleSaxException(c_ctxt)
     finally:
@@ -768,7 +770,6 @@ cdef int _pushSaxEndEvent(_SaxParserContext context,
                 context.pushEvent('end', node)
             else:
                 context.pushEndEventFromStack()
-    _pushSaxNsEndEvents(context)
     return 0
 
 
