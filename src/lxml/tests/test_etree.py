@@ -1274,6 +1274,15 @@ class ETreeOnlyTestCase(HelperTestCase):
         # FIXME: would be nice to get some errors logged ...
         #self.assertTrue(len(parser.error_log) > 0, "error log is empty")
 
+    def test_parser_target_tree_builder_nsmap(self):
+        # The parser target interface reports the default namespace with the prefix '',
+        # which TreeBuilder must map to None.
+        xml = b'<root xmlns="urn:d" xmlns:p="urn:p"><p:child/><child xmlns="urn:e"/></root>'
+        root = self.etree.fromstring(xml, self.etree.XMLParser(target=self.etree.TreeBuilder()))
+        self.assertEqual({None: 'urn:d', 'p': 'urn:p'}, root.nsmap)
+        self.assertEqual({None: 'urn:e', 'p': 'urn:p'}, root[1].nsmap)
+        self.assertEqual(xml, self.etree.tostring(root))
+
     def test_parser_target_start_nsmap(self):
         # target.start() must always report the nsmap, regardless of the "*-ns" methods.
         # See https://bugs.launchpad.net/lxml/+bug/2178248

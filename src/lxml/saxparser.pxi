@@ -977,6 +977,9 @@ cdef class TreeBuilder(_SaxParserTarget):
     @cython.final
     cdef _handleSaxStart(self, tag, attrib, nsmap):
         self._flush()
+        if nsmap and '' in nsmap:
+            # Parser targets receive the default namespace with the prefix '', as in start_ns().
+            nsmap = {prefix or None: uri for prefix, uri in nsmap.items()}
         if self._factory is not None:
             self._last = self._factory(tag, attrib)
             if self._element_stack:
