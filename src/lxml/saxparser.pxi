@@ -114,6 +114,8 @@ cdef class _SaxParserContext(_ParserContext):
     # for iterparse
     cdef _Element  _root
     cdef _MultiTagMatcher _matcher
+    # Set by the feed parser: element class lookups or element classes may run Python code.
+    cdef bint _proxies_run_python
 
     def __cinit__(self, _BaseParser parser):
         self._ns_stack = []
@@ -255,6 +257,25 @@ cdef class _SaxParserContext(_ParserContext):
             return False
 
     @cython.final
+    cdef inline _Element _nodeProxy(self, xmlNode* c_node):
+        """Return the proxy of a parsed node for a parse event.
+        """
+        if not self._proxies_run_python:
+            return _elementFactory(self._doc, c_node)
+        return self._nodeProxyWithoutDict(c_node)
+
+    @cython.final
+    cdef _Element _nodeProxyWithoutDict(self, xmlNode* c_node):
+        # Element class lookups and element classes may run Python code, which may wait
+        # for other threads that use the names dict.
+        cdef bint paused = self._dict.pause_owned()
+        try:
+            return _elementFactory(self._doc, c_node)
+        finally:
+            if paused:
+                self._dict.lock_owned()
+
+    @cython.final
     cdef object _pushNodeEvent(self, event_name, xmlNode* c_node):
         """Push a node event and return the corresponding Element or _PendingNodeEvent.
         """
@@ -263,7 +284,7 @@ cdef class _SaxParserContext(_ParserContext):
             node = _nodeEventFactory(event_name, c_node)
             self._pending_events.append(node)
         else:
-            node = _elementFactory(self._doc, c_node)
+            node = self._nodeProxy(c_node)
             if self._pending_events:
                 self._flushPendingEvents()
             self.events_iterator.add_event( (event_name, node) )
@@ -271,13 +292,13 @@ cdef class _SaxParserContext(_ParserContext):
 
     @cython.final
     cdef int pushNodeEvent(self, event_name, xmlNode* c_node) except -1:
-        cdef _Element root
+        cdef xmlNode* c_root
         if self._root is None:
             # libxml2 < 2.13 replaces the root element by a temporary node while parsing an entity.
             if not (tree.LIBXML_VERSION < 21300 and _isParsingEntityInSeparateContext(self._c_ctxt)):
-                root = self._doc.getroot()
-                if root is not None and root._c_node.type == tree.XML_ELEMENT_NODE:
-                    self._root = root
+                c_root = tree.xmlDocGetRootElement(self._doc._c_doc)
+                if c_root is not NULL and c_root.type == tree.XML_ELEMENT_NODE:
+                    self._root = self._nodeProxy(c_root)
         self._pushNodeEvent(event_name, c_node)
         return 0
 
@@ -295,7 +316,7 @@ cdef class _SaxParserContext(_ParserContext):
             if needs_start_event:
                 self._pending_events.append(node)
         else:
-            node = _elementFactory(self._doc, c_node)
+            node = self._nodeProxy(c_node)
             if self._pending_events:
                 self._flushPendingEvents()
             if needs_start_event:
@@ -320,7 +341,7 @@ cdef class _SaxParserContext(_ParserContext):
         if type(node) is _PendingNodeEvent:
             # Resolve only the node because we store _PendingNodeEvent('start') in self._end_node_stack
             # to avoid the double allocation.
-            node = (<_PendingNodeEvent> node).resolve_node(self._doc)
+            node = self._nodeProxy((<_PendingNodeEvent> node)._c_node)
         if self._pending_events:
             self._flushPendingEvents()
         self.events_iterator.add_event( ('end', node) )
@@ -356,16 +377,26 @@ cdef class _SaxParserContext(_ParserContext):
         # but it shouldn't hurt to allow it to extend.
         for event in self._pending_events:
             events_queue.append(
-                (<_PendingNodeEvent> event).resolve(self._doc) if type(event) is _PendingNodeEvent else event)
+                ((<_PendingNodeEvent> event).event_name, self._nodeProxy((<_PendingNodeEvent> event)._c_node))
+                if type(event) is _PendingNodeEvent else event)
         self._pending_events = None
         return 0
 
     @cython.final
     cdef int flushEvents(self) except -1:
+        cdef bint paused
         while self._end_node_stack:
             self.pushEndEventFromStack()
-        while self._ns_stack:
-            _pushSaxNsEndEvents(self)
+        if self._ns_stack:
+            # The parser target runs Python code, which may wait for other threads that use
+            # the names dict.
+            paused = self._target is not None and self._dict.pause_owned()
+            try:
+                while self._ns_stack:
+                    _pushSaxNsEndEvents(self)
+            finally:
+                if paused:
+                    self._dict.lock_owned()
         if self._pending_events:
             self._flushPendingEvents()
 
@@ -438,12 +469,6 @@ cdef class _PendingNodeEvent:
 
     cdef _PendingNodeEvent for_event(self, event_name):
         return _nodeEventFactory(event_name, self._c_node)
-
-    cdef _Element resolve_node(self, _Document doc):
-        return _elementFactory(doc, self._c_node)
-
-    cdef tuple resolve(self, _Document doc):
-        return (self.event_name, _elementFactory(doc, self._c_node))
 
 
 cdef _PendingNodeEvent _nodeEventFactory(str name, xmlNode *c_node):
@@ -533,6 +558,8 @@ cdef void _handleSaxTargetStart(
 
     cdef int event_filter = context._event_filter
     cdef int sax_event_filter = context._target._sax_event_filter
+    # The target runs Python code, which may wait for other threads that use the names dict.
+    cdef bint paused = context._dict.pause_owned()
     target_nsmap = IMMUTABLE_EMPTY_MAPPING
     try:
         if (event_filter & PARSE_EVENT_FILTER_START_NS or
@@ -604,6 +631,8 @@ cdef void _handleSaxTargetStart(
     except:
         context._handleSaxException(c_ctxt)
     finally:
+        if paused:
+            context._dict.lock_owned()
         return  # swallow any further exceptions
 
 
@@ -639,6 +668,8 @@ cdef void _handleSaxTargetStartNoNs(void* ctxt, const_xmlChar* c_name,
     if c_ctxt._private is NULL or xmlparser.xmlCtxtIsStopped(c_ctxt):
         return
     context = <_SaxParserContext>c_ctxt._private
+    # The target runs Python code, which may wait for other threads that use the names dict.
+    cdef bint paused = context._dict.pause_owned()
     try:
         if c_attributes is NULL:
             attrib = IMMUTABLE_EMPTY_MAPPING
@@ -656,6 +687,8 @@ cdef void _handleSaxTargetStartNoNs(void* ctxt, const_xmlChar* c_name,
     except:
         context._handleSaxException(c_ctxt)
     finally:
+        if paused:
+            context._dict.lock_owned()
         return  # swallow any further exceptions
 
 
@@ -700,8 +733,12 @@ cdef void _handleSaxEnd(void* ctxt, const_xmlChar* c_localname,
     if c_ctxt._private is NULL or xmlparser.xmlCtxtIsStopped(c_ctxt):
         return
     context = <_SaxParserContext>c_ctxt._private
+    cdef bint paused = False
     try:
         if context._target is not None:
+            # The target runs Python code, which may wait for other threads that use the
+            # names dict.
+            paused = context._dict.pause_owned()
             if context._target._sax_event_filter & SAX_EVENT_END:
                 node = context._target._handleSaxEnd(
                     _namespacedNameFromNsName(c_namespace, c_localname))
@@ -714,6 +751,8 @@ cdef void _handleSaxEnd(void* ctxt, const_xmlChar* c_localname,
     except:
         context._handleSaxException(c_ctxt)
     finally:
+        if paused:
+            context._dict.lock_owned()
         return  # swallow any further exceptions
 
 
@@ -722,8 +761,12 @@ cdef void _handleSaxEndNoNs(void* ctxt, const_xmlChar* c_name) noexcept with gil
     if c_ctxt._private is NULL or xmlparser.xmlCtxtIsStopped(c_ctxt):
         return
     context = <_SaxParserContext>c_ctxt._private
+    cdef bint paused = False
     try:
         if context._target is not None:
+            # The target runs Python code, which may wait for other threads that use the
+            # names dict.
+            paused = context._dict.pause_owned()
             node = context._target._handleSaxEnd(funicode(c_name))
         else:
             context._origSaxEndNoNs(c_ctxt, c_name)
@@ -732,6 +775,8 @@ cdef void _handleSaxEndNoNs(void* ctxt, const_xmlChar* c_name) noexcept with gil
     except:
         context._handleSaxException(c_ctxt)
     finally:
+        if paused:
+            context._dict.lock_owned()
         return  # swallow any further exceptions
 
 
@@ -778,12 +823,16 @@ cdef void _handleSaxData(void* ctxt, const_xmlChar* c_data, int data_len) noexce
     if c_ctxt._private is NULL or xmlparser.xmlCtxtIsStopped(c_ctxt):
         return
     context = <_SaxParserContext>c_ctxt._private
+    # The target runs Python code, which may wait for other threads that use the names dict.
+    cdef bint paused = context._dict.pause_owned()
     try:
         context._target._handleSaxData(
             c_data[:data_len].decode('utf8'))
     except:
         context._handleSaxException(c_ctxt)
     finally:
+        if paused:
+            context._dict.lock_owned()
         return  # swallow any further exceptions
 
 
@@ -795,6 +844,8 @@ cdef void _handleSaxTargetDoctype(void* ctxt, const_xmlChar* c_name,
     if c_ctxt._private is NULL or xmlparser.xmlCtxtIsStopped(c_ctxt):
         return
     context = <_SaxParserContext>c_ctxt._private
+    # The target runs Python code, which may wait for other threads that use the names dict.
+    cdef bint paused = context._dict.pause_owned()
     try:
         context._target._handleSaxDoctype(
             funicodeOrNone(c_name),
@@ -803,6 +854,8 @@ cdef void _handleSaxTargetDoctype(void* ctxt, const_xmlChar* c_name,
     except:
         context._handleSaxException(c_ctxt)
     finally:
+        if paused:
+            context._dict.lock_owned()
         return  # swallow any further exceptions
 
 
@@ -828,6 +881,8 @@ cdef void _handleSaxTargetPI(void* ctxt, const_xmlChar* c_target,
     if c_ctxt._private is NULL or xmlparser.xmlCtxtIsStopped(c_ctxt):
         return
     context = <_SaxParserContext>c_ctxt._private
+    # The target runs Python code, which may wait for other threads that use the names dict.
+    cdef bint paused = context._dict.pause_owned()
     try:
         pi = context._target._handleSaxPi(
             funicodeOrNone(c_target),
@@ -837,6 +892,8 @@ cdef void _handleSaxTargetPI(void* ctxt, const_xmlChar* c_target,
     except:
         context._handleSaxException(c_ctxt)
     finally:
+        if paused:
+            context._dict.lock_owned()
         return  # swallow any further exceptions
 
 
@@ -865,6 +922,8 @@ cdef void _handleSaxTargetComment(void* ctxt, const_xmlChar* c_data) noexcept wi
     if c_ctxt._private is NULL or xmlparser.xmlCtxtIsStopped(c_ctxt):
         return
     context = <_SaxParserContext>c_ctxt._private
+    # The target runs Python code, which may wait for other threads that use the names dict.
+    cdef bint paused = context._dict.pause_owned()
     try:
         comment = context._target._handleSaxComment(funicodeOrEmpty(c_data))
         if context._event_filter & PARSE_EVENT_FILTER_COMMENT:
@@ -872,6 +931,8 @@ cdef void _handleSaxTargetComment(void* ctxt, const_xmlChar* c_data) noexcept wi
     except:
         context._handleSaxException(c_ctxt)
     finally:
+        if paused:
+            context._dict.lock_owned()
         return  # swallow any further exceptions
 
 

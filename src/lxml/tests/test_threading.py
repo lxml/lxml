@@ -654,56 +654,61 @@ class ThreadingTestCase(HelperTestCase):
 
     # Parsing adds names to the names dict of the parser, which all documents
     # of the parser share.  Operations on them that look up or add names in the
-    # dict must wait for a parse that runs in another thread.
+    # dict must wait while libxml2 parses in another thread.
 
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), "needs os.mkfifo()")
     def _run_during_parse(self, operation, prepare=None, **parser_options):
-        """Parse with a parser that has a Python parser target, and start
-        operation(parser, doc) in another thread when the target receives the
-        first element.  'doc' is a document of the parser, which shares its
-        names dict.  The target then checks for each further element that the
-        operation did not finish before the parser.
-        Returns the result of the operation.
+        """Parse a document from a FIFO, and run operation(parser, doc) in
+        another thread while libxml2 waits for the rest of the document.
+        'doc' is a document of the parser, which shares its names dict.
+        Checks that the operation waits for the parse, and returns its result.
         """
-        element_count = 10000
-        started = threading.Event()
-        finished = threading.Event()
-        result = []
-        finished_during_parse = []
-
-        def run_operation():
-            started.set()
-            result.append(operation(parser, doc))
-            finished.set()
-
-        thread = threading.Thread(target=run_operation)
-
-        class Target:
-            count = 0
-
-            def start(self, tag, attrib):
-                if not self.count:
-                    thread.start()
-                    started.wait()
-                elif finished.is_set() and not finished_during_parse:
-                    finished_during_parse.append(self.count)
-                self.count += 1
-
-            def close(self):
-                return self.count
-
-        parser = self.etree.XMLParser(target=Target(), **parser_options)
+        parser = self.etree.XMLParser(**parser_options)
         doc = parser.makeelement('root')
         self.etree.SubElement(doc, 'a')
         self.etree.SubElement(doc, 'b', x='i1')
         if prepare is not None:
             prepare(doc)
-        xml = ''.join(f'<new{i}/>' for i in range(element_count))
-        count = self.etree.fromstring(f'<parsed>{xml}</parsed>', parser)
-        thread.join()
-        # the elements that the target received after the operation finished
-        self.assertEqual([], finished_during_parse)
+        result = []
+        finished = threading.Event()
+        finished_during_parse = []
+
+        def run_operation():
+            result.append(operation(parser, doc))
+            finished.set()
+
+        operation_thread = threading.Thread(target=run_operation)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            fifo_path = os.path.join(temp_dir, 'input.xml')
+            os.mkfifo(fifo_path)
+
+            def write_document():
+                # Opening the FIFO waits for the parser, which owns the names
+                # dict from then on.
+                with open(fifo_path, 'wb') as fifo:
+                    fifo.write(b'<parsed><new-element new-attr="v"/>')
+                    fifo.flush()
+                    operation_thread.start()
+                    # The parser waits for the rest of the document here, and
+                    # the operation waits for the parser.
+                    finished_during_parse.append(finished.wait(0.1))
+                    fifo.write(b'</parsed>')
+
+            writer = threading.Thread(target=write_document)
+            writer.start()
+            try:
+                parsed = self.etree.parse(fifo_path, parser).getroot()
+            finally:
+                # Let the writer finish if the parser did not open the FIFO.
+                os.close(os.open(fifo_path, os.O_RDONLY | os.O_NONBLOCK))
+                writer.join()
+                if operation_thread.ident is not None:
+                    operation_thread.join()
+
+        self.assertEqual([False], finished_during_parse)
         self.assertTrue(finished.is_set())
-        self.assertEqual(element_count + 1, count)
+        self.assertEqual(['new-element'], [el.tag for el in parsed])
         return result[0]
 
     def test_set_attribute_waits_for_parse(self):
@@ -775,6 +780,8 @@ class ThreadingTestCase(HelperTestCase):
         # XInclude parses the included document with the dict of the document.
         class Resolver(self.etree.Resolver):
             def resolve(self, url, pubid, context):
+                if url != 'new':  # the parsed document
+                    return None
                 return self.resolve_string(
                     '<new-included new-attr="value"/>', context)
 
@@ -895,6 +902,188 @@ class ThreadingTestCase(HelperTestCase):
         self.assertEqual(expected, etree.tostring(doc))
         self.assertEqual(expected, etree.tostring(results[0]))
         self.assertEqual(['new-child'], results[1])
+
+    # Parser targets, element class lookups and element classes run Python code
+    # during parsing, which may wait for other threads that use the names dict.
+
+    def _run_with_deadlock_check(self, func):
+        """Return func() from another thread, or fail if it does not finish."""
+        outcome = []
+
+        def run():
+            try:
+                outcome.append((True, func()))
+            except BaseException as exc:
+                outcome.append((False, exc))
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        thread.join(60)  # time out after x seconds
+        self.assertFalse(thread.is_alive(), "deadlocked")
+        ok, result = outcome[0]
+        if not ok:
+            raise result
+        return result
+
+    @staticmethod
+    def _wait_for_tag_lookup(doc, found):
+        """Look up tags in 'doc' in another thread, which needs the names dict
+        of 'doc' for that, and wait for it."""
+        def look_up():
+            found.append([el.tag for el in doc.iter('a', 'new-tag')])
+
+        thread = threading.Thread(target=look_up)
+        thread.start()
+        thread.join()
+
+    def _parser_target_waiting_in(self, method, doc_holder, found):
+        """Return a parser target that waits in 'method' for a thread that looks up
+        tags in doc_holder[0]."""
+        wait_for_tag_lookup = self._wait_for_tag_lookup
+
+        class Target:
+            def _event(self, name):
+                if name == method and not found:
+                    wait_for_tag_lookup(doc_holder[0], found)
+
+            def start(self, tag, attrib):
+                self._event('start')
+
+            def end(self, tag):
+                self._event('end')
+
+            def data(self, data):
+                self._event('data')
+
+            def comment(self, text):
+                self._event('comment')
+
+            def pi(self, target, data):
+                self._event('pi')
+
+            def doctype(self, name, public_id, system_id):
+                self._event('doctype')
+
+            def start_ns(self, prefix, uri):
+                self._event('start_ns')
+
+            def end_ns(self, prefix):
+                self._event('end_ns')
+
+            def close(self):
+                self._event('close')
+                return 'closed'
+
+        return Target()
+
+    def test_parser_target_waits_for_names_dict_user(self):
+        etree = self.etree
+        xml = ('<!DOCTYPE parsed><parsed xmlns:p="urn:p"><p:a>text</p:a>'
+               '<!--comment--><?pi data?></parsed>')
+        for method in ['start', 'end', 'data', 'comment', 'pi', 'doctype',
+                       'start_ns', 'end_ns', 'close']:
+            with self.subTest(method=method):
+                doc_holder, found = [], []
+                parser = etree.XMLParser(
+                    target=self._parser_target_waiting_in(method, doc_holder, found))
+                doc = parser.makeelement('root')
+                etree.SubElement(doc, 'a')
+                doc_holder.append(doc)
+                self.assertEqual('closed', self._run_with_deadlock_check(
+                    lambda: etree.fromstring(xml, parser)))
+                self.assertEqual([['a']], found)
+
+    def test_html_parser_target_waits_for_names_dict_user(self):
+        etree = self.etree
+        html = '<html><body><p>text</p></body></html>'
+        for method in ['start', 'end', 'data', 'close']:
+            with self.subTest(method=method):
+                doc_holder, found = [], []
+                target = self._parser_target_waiting_in(method, doc_holder, found)
+                target.start_ns = target.end_ns = None  # HTML declares no namespaces
+                parser = etree.HTMLParser(target=target)
+                doc = parser.makeelement('root')
+                etree.SubElement(doc, 'a')
+                doc_holder.append(doc)
+                self.assertEqual('closed', self._run_with_deadlock_check(
+                    lambda: etree.fromstring(html, parser)))
+                self.assertEqual([['a']], found)
+
+    def test_tree_builder_factory_waits_for_names_dict_user(self):
+        etree = self.etree
+        doc_holder, found = [], []
+
+        def element_factory(tag, attrib):
+            if not found:
+                self._wait_for_tag_lookup(doc_holder[0], found)
+            return etree.Element(tag, attrib)
+
+        parser = etree.XMLParser(
+            target=etree.TreeBuilder(element_factory=element_factory))
+        doc = parser.makeelement('root')
+        etree.SubElement(doc, 'a')
+        doc_holder.append(doc)
+        root = self._run_with_deadlock_check(
+            lambda: etree.fromstring('<parsed><child/></parsed>', parser))
+        self.assertEqual(['child'], [el.tag for el in root])
+        self.assertEqual([['a']], found)
+
+    def test_element_class_lookup_waits_for_names_dict_user(self):
+        # The lookups run for the parse events of the pull parser.
+        etree = self.etree
+        wait_for_tag_lookup = self._wait_for_tag_lookup
+
+        def custom_lookup(root_holder, found):
+            class Lookup(etree.CustomElementClassLookup):
+                def lookup(self, node_type, document, namespace, name):
+                    if name == 'b' and not found:
+                        wait_for_tag_lookup(root_holder[0], found)
+            return Lookup()
+
+        def python_lookup(root_holder, found):
+            class Lookup(etree.PythonElementClassLookup):
+                def lookup(self, document, element):
+                    if element.tag == 'b' and not found:
+                        wait_for_tag_lookup(root_holder[0], found)
+            return Lookup()
+
+        def element_class(root_holder, found):
+            class Element(etree.ElementBase):
+                def _init(self):
+                    if self.tag == 'b' and not found:
+                        wait_for_tag_lookup(root_holder[0], found)
+            return etree.ElementDefaultClassLookup(element=Element)
+
+        for make_lookup in [custom_lookup, python_lookup, element_class]:
+            with self.subTest(lookup=make_lookup.__name__):
+                root_holder, found = [], []
+                parser = etree.XMLPullParser(events=('start',))
+                parser.set_element_class_lookup(make_lookup(root_holder, found))
+                parser.feed('<root><a/>')
+                root_holder.append(next(parser.read_events())[1])
+                self._run_with_deadlock_check(lambda: parser.feed('<b/></root>'))
+                self.assertEqual(['a', 'b'], [el.tag for _, el in parser.read_events()])
+                self.assertEqual([['a']], found)
+                self.assertEqual(['a', 'b'], [el.tag for el in parser.close()])
+
+    def test_feed_parser_class_lookup_waits_for_names_dict_user(self):
+        # The lookup runs for the root element that close() returns.
+        etree = self.etree
+        parser = etree.XMLParser()
+        parser.feed('<root><a/></root>')
+        earlier = parser.close()  # shares the names dict of the feed parser
+        found = []
+        wait_for_tag_lookup = self._wait_for_tag_lookup
+
+        class Lookup(etree.CustomElementClassLookup):
+            def lookup(self, node_type, document, namespace, name):
+                if name == 'parsed' and not found:
+                    wait_for_tag_lookup(earlier, found)
+
+        parser.set_element_class_lookup(Lookup())
+        parser.feed('<parsed/>')
+        self.assertEqual('parsed', self._run_with_deadlock_check(parser.close).tag)
+        self.assertEqual([['a']], found)
 
 
 class ThreadPipelineTestCase(HelperTestCase):

@@ -597,6 +597,22 @@ cdef type _look_up_element_class(_Document doc, xmlNode* c_node):
     return <type> element_class
 
 
+cdef bint _classLookupRunsPython(_BaseParser parser):
+    """Return False if the documents of the parser get the default element classes, so
+    that creating their element proxies runs no Python code of other lookups or classes.
+    """
+    cdef _element_class_lookup_function lookup_function
+    with cython.critical_section(DEFAULT_ELEMENT_CLASS_LOOKUP):
+        lookup_function = LOOKUP_ELEMENT_CLASS
+        state = ELEMENT_CLASS_LOOKUP_STATE
+    if lookup_function == _parser_class_lookup:
+        if parser._class_lookup is not None:
+            lookup_function = parser._class_lookup._lookup_function
+        else:
+            lookup_function = (<FallbackElementClassLookup> state)._fallback_function
+    return lookup_function != _lookupDefaultElementClassesOnly
+
+
 def set_element_class_lookup(ElementClassLookup lookup = None):
     """set_element_class_lookup(lookup = None)
 

@@ -1774,6 +1774,8 @@ cdef class _FeedParser(_BaseParser):
         context = self._getPushParserContext()
         pctxt = context._c_ctxt
         error = 0
+        if type(context) is _SaxParserContext:  # collects parse events without a target
+            (<_SaxParserContext> context)._proxies_run_python = _classLookupRunsPython(self)
         if not self._feed_parser_running:
             context.prepare(set_document_loader=False)
             self._feed_parser_running = 1
@@ -1868,10 +1870,16 @@ cdef class _FeedParser(_BaseParser):
             if context is not None:
                 owns_dict = context._dict.lock_owned()
             try:
-                return self._close()
+                result = self._close()
             finally:
                 if owns_dict:
                     context._dict.unlock_owned()
+        if isinstance(result, _Document):
+            # The element class lookup may run Python code, which may wait for other
+            # threads that use the names dict.
+            return (<_Document>result).getroot()
+        else:
+            return result
 
     @cython.final
     cdef _close(self):
@@ -1882,6 +1890,8 @@ cdef class _FeedParser(_BaseParser):
 
         context = self._getPushParserContext()
         pctxt = context._c_ctxt
+        if type(context) is _SaxParserContext:  # collects parse events without a target
+            (<_SaxParserContext> context)._proxies_run_python = _classLookupRunsPython(self)
 
         self._feed_parser_running = 0
         if self._flags.for_html:
@@ -1895,14 +1905,9 @@ cdef class _FeedParser(_BaseParser):
             (<_SaxParserContext>context).flushEvents()
 
         try:
-            result = context._handleParseResult(self, pctxt.myDoc, None)
+            return context._handleParseResult(self, pctxt.myDoc, None)
         finally:
             context.cleanup()
-
-        if isinstance(result, _Document):
-            return (<_Document>result).getroot()
-        else:
-            return result
 
 
 cdef (int, int) _parse_data_chunk(xmlparser.xmlParserCtxt* c_ctxt,
