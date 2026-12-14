@@ -1435,6 +1435,45 @@ class ETreeOnlyTestCase(HelperTestCase):
                            "end-root", "comment-d"],
                           events)
 
+    def test_parser_target_doctype_internal_subset(self):
+        events = []
+        class Target:
+            def doctype(self, name, public_id, system_id):
+                events.append(("doctype", name, public_id, system_id))
+            def start(self, tag, attrib):
+                events.append(("start", tag, dict(attrib)))
+            def end(self, tag):
+                events.append(("end", tag))
+            def data(self, data):
+                events.append(("data", data))
+            def close(self):
+                return "DONE"
+
+        parser = self.etree.XMLParser(target=Target(), attribute_defaults=True)
+        parser.feed(b'<!DOCTYPE root [<!ENTITY e "EE"><!ATTLIST root a CDATA "dflt">]>'
+                    b'<root>&e;</root>')
+        done = parser.close()
+
+        self.assertEqual("DONE", done)
+        self.assertEqual([("doctype", "root", None, None),
+                          ("start", "root", {"a": "dflt"}),
+                          ("data", "EE"),
+                          ("end", "root")],
+                         events)
+
+        # Same with a pull parser that receives the input in small chunks.
+        del events[:]
+        parser = self.etree.XMLPullParser(target=Target())
+        data = b'<!DOCTYPE root [<!ENTITY e "EE">]><root>&e;</root>'
+        for i in range(0, len(data), 3):
+            parser.feed(data[i:i+3])
+        self.assertEqual("DONE", parser.close())
+        self.assertEqual([("doctype", "root", None, None),
+                          ("start", "root", {}),
+                          ("data", "EE"),
+                          ("end", "root")],
+                         events)
+
     def test_parser_target_pi(self):
         events = []
         class Target:
