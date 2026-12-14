@@ -67,6 +67,18 @@ class ETreeSaxTestCase(HelperTestCase):
         self.assertEqual('t', sibling.target)
         self.assertIsNone(sibling.getnext())
 
+    def test_etree_sax_handler_comment(self):
+        import xml.sax
+        handler = sax.ElementTreeContentHandler()
+        parser = xml.sax.make_parser()
+        parser.setContentHandler(handler)
+        parser.setProperty(xml.sax.handler.property_lexical_handler, handler)
+        parser.parse(BytesIO(
+            b'<!--x--><a>one<!--c-->two<b/>three<!--d-->four</a><!--y-->'))
+        self.assertEqual(
+            b'<!--x--><a>one<!--c-->two<b/>three<!--d-->four</a><!--y-->',
+            etree.tostring(handler.etree))
+
     def test_etree_sax_attributes(self):
         tree = self.parse('<a aa="5">ab<b b="5"/>ba</a>')
         xml_out = self._saxify_serialize(tree)
@@ -285,6 +297,54 @@ class ETreeSaxTestCase(HelperTestCase):
         self.assertEqual('a', root.tag)
         self.assertEqual('b', root[0].tag)
         self.assertEqual('c', root[1].tag)
+
+    def test_etree_sax_characters_chunks(self):
+        handler = sax.ElementTreeContentHandler()
+        handler.startDocument()
+        handler.startElement('a', {})
+        for chunk in ['t', 'e', 'x', 't']:
+            handler.characters(chunk)
+        handler.startElement('b', {})
+        handler.characters('in')
+        handler.characters('ner')
+        handler.endElement('b')
+        handler.characters('ta')
+        handler.ignorableWhitespace(' ')
+        handler.characters('il')
+        handler.processingInstruction('pi', 'data')
+        handler.characters('end')
+        handler.endElement('a')
+        handler.endDocument()
+
+        self.assertEqual(b'<a>text<b>inner</b>ta il<?pi data?>end</a>',
+                         etree.tostring(handler.etree))
+
+    def test_etree_sax_characters_subclass_appends_nodes(self):
+        class Handler(sax.ElementTreeContentHandler):
+            def comment(self, data):
+                self._element_stack[-1].append(etree.Comment(data))
+
+        handler = Handler()
+        handler.startDocument()
+        handler.startElement('a', {})
+        handler.characters('one')
+        handler.comment('c')
+        handler.characters('two')
+        handler.startElement('b', {})
+        handler.endElement('b')
+        handler.characters('three')
+        handler.comment('d')
+        handler.characters('four')
+        handler.endElement('a')
+        handler.endDocument()
+
+        self.assertEqual(b'<a>one<!--c-->two<b/>three<!--d-->four</a>',
+                         etree.tostring(handler.etree))
+
+    def test_etree_sax_characters_outside_root(self):
+        handler = sax.ElementTreeContentHandler()
+        handler.startDocument()
+        self.assertRaises(IndexError, handler.characters, 'x')
 
     def test_etree_sax_no_ns_attributes(self):
         handler = sax.ElementTreeContentHandler()
