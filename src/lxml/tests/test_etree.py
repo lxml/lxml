@@ -4838,6 +4838,18 @@ class ETreeOnlyTestCase(HelperTestCase):
         self.assertEqual(xml.replace(b'<!DOCTYPE root>', doctype_string),
                           etree.tostring(tree, doctype=doctype_string))
 
+    def test_doctype_external_id_with_gt(self):
+        etree = self.etree
+        for doctype in (b'<!DOCTYPE root SYSTEM "x><script>1</script>">',
+                        b'<!DOCTYPE root PUBLIC "pub" "x><script>1</script>">'):
+            tree = etree.parse(BytesIO(doctype + b'\n<root/>'))
+            self.assertEqual(tree.docinfo.system_url, 'x><script>1</script>')
+            self.assertEqual('<!DOCTYPE root>', tree.docinfo.doctype)
+            self.assertEqual(b'<!DOCTYPE root>\n<root/>',
+                             etree.tostring(tree))
+            self.assertEqual(b'<!DOCTYPE root>\n<root></root>',
+                             etree.tostring(tree, method='html'))
+
     def test_xml_base(self):
         etree = self.etree
         root = etree.XML(b"<root/>", base_url="http://no/such/url")

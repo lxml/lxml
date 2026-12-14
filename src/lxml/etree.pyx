@@ -932,6 +932,11 @@ cdef class DocInfo:
     def doctype(self):
         """Returns a DOCTYPE declaration string for the document."""
         root_name, public_id, system_url = self._doc.getdoctype()
+        if public_id and '>' in public_id or system_url and '>' in system_url:
+            # An HTML parser ends the declaration at the first '>', also inside
+            # the quoted identifier, so the rest of it would become document
+            # content.  A public ID is not valid without the system ID.
+            public_id = system_url = None
         if system_url:
             # If '"' in system_url, we must escape it with single
             # quotes, otherwise escape with double quotes. If url
