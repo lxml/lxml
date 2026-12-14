@@ -430,6 +430,26 @@ class EtreeElementPathTestCase(HelperTestCase):
         self.assertEqual(texts('a[@k][2]'), ['6'])
         self.assertEqual(texts('a[@k][last()-1]'), ['5'])
 
+    def test_find_attribute_predicate_without_namespace(self):
+        # [@name] only matches attributes without a namespace, like ElementTree.
+        root = self.etree.XML(
+            '<r xmlns:ns="urn:ns">'
+            '<a ns:k="1">1</a><a k="1">2</a><a ns:k="2" k="1">3</a><a k="2">4</a>'
+            '<a xml:lang="en">5</a>'
+            '</r>')
+
+        def texts(path):
+            return [el.text for el in root.findall(path, {'ns': 'urn:ns'})]
+
+        self.assertEqual(texts('a[@k]'), ['2', '3', '4'])
+        self.assertEqual(texts('a[@k="1"]'), ['2', '3'])
+        self.assertEqual(texts('a[@k!="1"]'), ['4'])
+        self.assertEqual(texts('a[@ns:k]'), ['1', '3'])
+        self.assertEqual(texts('a[@ns:k="1"]'), ['1'])
+        self.assertEqual(texts('a[@{urn:ns}k!="1"]'), ['3'])
+        self.assertEqual(texts('a[@lang]'), [])
+        self.assertEqual(texts('a[@{http://www.w3.org/XML/1998/namespace}lang="en"]'), ['5'])
+
 
 class ElementFindTest(unittest.TestCase):
     # Copied from CPython's test_xml_etree.py.
