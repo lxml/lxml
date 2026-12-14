@@ -151,7 +151,8 @@ cdef class _TargetParserContext(_SaxParserContext):
         recover = parser._parse_options & xmlparser.XML_PARSE_RECOVER
         try:
             if self._has_raised():
-                self._cleanupTargetParserContext(result)
+                # 'result' is the parser's own unfinished document here, free it as well.
+                self._cleanupTargetParserContext(NULL)
                 self._raise_if_stored()
             if not self._c_ctxt.wellFormed and not recover:
                 _raiseParseError(self._c_ctxt, filename, self._error_log)
