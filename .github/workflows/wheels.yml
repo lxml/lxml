@@ -108,7 +108,7 @@ jobs:
               cibuildwheel --print-build-identifiers --platform linux \
               | jq -nRc '{"only": inputs, "os": "ubuntu-24.04"}' \
               | sed -e '/aarch64\|armv7l/s|ubuntu-24.04|ubuntu-24.04-arm|' \
-              | sed -e '/riscv64/s|ubuntu-24.04|ubuntu-24.04-riscv|' \
+              | sed -e '/riscv64/s|ubuntu-24.04|${{ github.repository == 'cython/cython' && 'ubuntu-24.04-riscv' || 'ubuntu-24.04' }}|' \
               && cibuildwheel --print-build-identifiers --platform macos \
               | jq -nRc '{"only": inputs, "os": "macos-latest"}' \
               && cibuildwheel --print-build-identifiers --platform windows  --archs AMD64,x86 \
