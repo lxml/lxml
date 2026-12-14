@@ -86,6 +86,12 @@ Bugs fixed
   references, the decoded text was serialised unescaped and could inject markup.
   Patches by Nayana-Naik73.
 
+* The soupparser kept comment text that leaves the comment again when it is written back
+  out.  BeautifulSoup ends a comment only at ``-->``, while HTML parsers also end it at
+  ``--!>`` and read ``<!-->`` and ``<!--->`` as empty comments, so the rest of the text
+  became markup in the serialised output.
+  Patch by Anaya Williams.
+
 * Parsing from a file path in the soupparser did not close the file it opened.
 
 * LP#2175761: Resolvers that returned a string with a ``base_url`` leaked a copy of the URL with

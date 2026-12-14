@@ -163,6 +163,16 @@ assert depth == 50_000, depth
             tree = self.soupparser.fromstring(html)
             self.assertEqual(tostring(tree), html)
 
+        def test_comment_end(self):
+            # BeautifulSoup ends a comment only at "-->", HTML parsers also end it
+            # at "--!>" and read "<!-->" and "<!--->" as empty comments.
+            for html in ('<div><!--c--!><img src=x onerror=alert(1)>--></div>',
+                         '<div><!-->c<img src=x onerror=alert(1)>--></div>',
+                         '<div><!--->c<img src=x onerror=alert(1)>--></div>'):
+                tree = self.soupparser.fromstring(html)
+                reparsed = lxml.html.fromstring(tostring(tree))
+                self.assertEqual([], list(reparsed.iter('img')), html)
+
         def test_comment_pi(self):
             html = '''<!-- comment -->
 <?test asdf?>

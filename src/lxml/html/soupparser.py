@@ -99,6 +99,10 @@ _parse_doctype_declaration = re.compile(
     r'(?:\s+(\'[^\']*\'|"[^"]*"))?',
     re.IGNORECASE).match
 
+# An HTML parser ends a comment at the first "-->" or "--!>", and reads
+# "<!-->" and "<!--->" as empty comments.
+_find_html_comment_end = re.compile(r'^-?>|--!?>').search
+
 
 class _PseudoTag:
     # Minimal imitation of BeautifulSoup.Tag
@@ -308,7 +312,11 @@ def _init_node_converters(makeelement):
 
     @converter(Comment)
     def convert_comment(bs_node, parent):
-        res = html.HtmlComment(bs_node)
+        # BeautifulSoup ends a comment only at "-->", so its comment text can hold
+        # markup that leaves the comment again when the tree is serialised.  Cut it
+        # where an HTML parser ends the comment.
+        match = _find_html_comment_end(bs_node)
+        res = html.HtmlComment(bs_node[:match.start()] if match else bs_node)
         if parent is not None:
             parent.append(res)
         return res
