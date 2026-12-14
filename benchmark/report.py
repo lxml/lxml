@@ -48,7 +48,21 @@ def format_change(baseline, current, metric):
     if base_time == 0:
         return ""
     change = (current["stats"][metric] / base_time - 1) * 100
-    return f"{change:+.1f}%"
+    return f"{change:+.1f}%{warn_difference(change, max_margin=5)}"
+
+
+def warn_difference(difference, max_margin):
+    abs_difference = abs(difference)
+    is_better = difference < 0
+
+    if abs_difference < max_margin:
+        return ''
+    elif abs_difference < max_margin * 2:
+        return ' \N{BLACK MEDIUM DOWN-POINTING TRIANGLE}' if is_better else ' \N{UP-POINTING RED TRIANGLE}'
+    elif abs_difference < max_margin * 3:
+        return ' \N{LARGE GREEN CIRCLE}' if is_better else ' \N{LARGE RED CIRCLE}'
+    else:
+        return ' \N{LARGE GREEN SQUARE}' if is_better else ' \N{LARGE RED SQUARE}'
 
 
 def generate_markdown(baseline, current):
