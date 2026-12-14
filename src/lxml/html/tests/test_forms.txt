@@ -237,3 +237,91 @@ some <b>text<br>content</b> with tags
 abc<br>def
 >>> len(ta)
 0
+
+The type attribute is case-insensitive, so ``type="RADIO"`` is a radio
+group and ``type="CHECKBOX"`` is a checkbox group.  Setting the group
+value checks the matching control and leaves the other values alone:
+
+>>> tree = lxml.html.fromstring('''
+... <html><body>
+...  <form>
+...   <input type="RADIO" name="r" value="1" checked>
+...   <input type="RADIO" name="r" value="2">
+...   <input type="CHECKBOX" name="c" value="1" checked>
+...   <input type="CHECKBOX" name="c" value="2">
+...  </form>
+... </body></html>
+... ''')
+>>> form = tree.forms[0]
+>>> radios = form.inputs['r']
+>>> type(radios).__name__
+'RadioGroup'
+>>> radios.value
+'1'
+>>> radios.value = '2'
+>>> [(el.get('value'), 'checked' in el.attrib) for el in radios]
+[('1', False), ('2', True)]
+>>> boxes = form.inputs['c']
+>>> type(boxes).__name__
+'CheckboxGroup'
+>>> boxes.value = ['2']
+>>> [(el.get('value'), 'checked' in el.attrib) for el in boxes]
+[('1', False), ('2', True)]
+
+A selected disabled option is not submitted.  The select's value still
+reports that option, and a single select with no selected option still
+submits the first option that is not disabled:
+
+>>> tree = lxml.html.fromstring('''
+... <html><body>
+...  <form>
+...   <select name="s">
+...     <option value="a">a</option>
+...     <option value="b" selected disabled>b</option>
+...   </select>
+...   <select name="m" multiple>
+...     <option value="a" selected>a</option>
+...     <option value="b" selected disabled>b</option>
+...     <option value="c" selected>c</option>
+...   </select>
+...   <select name="ok">
+...     <option value="a" disabled>a</option>
+...     <option value="b" selected>b</option>
+...   </select>
+...   <select name="fallback">
+...     <option value="a" disabled>a</option>
+...     <option value="b">b</option>
+...   </select>
+...  </form>
+... </body></html>
+... ''')
+>>> form = tree.forms[0]
+>>> form.inputs['s'].value
+'b'
+>>> sorted(form.inputs['m'].value)
+['a', 'b', 'c']
+>>> form.form_values()
+[('m', 'a'), ('m', 'c'), ('ok', 'b'), ('fallback', 'b')]
+
+Deleting ``label.for_element`` removes ``for`` and leaves ``id``.
+A ``for`` value that matches no id is None:
+
+>>> tree = lxml.html.fromstring('''
+... <html><body>
+...  <label id="lab" for="target">L</label>
+...  <input id="target">
+...  <label for="missing">M</label>
+... </body></html>
+... ''')
+>>> labels = list(tree.iter('label'))
+>>> labels[0].for_element.get('id')
+'target'
+>>> print(labels[1].for_element)
+None
+>>> del labels[0].for_element
+>>> print(labels[0].get('for'))
+None
+>>> labels[0].get('id')
+'lab'
+>>> tree.get_element_by_id('target').tag
+'input'
