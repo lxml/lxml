@@ -119,6 +119,7 @@ jobs:
               NEW=$(ls ${STORAGE}/*/*_compare.json | tail -n 1)
               ${PYTHON} -m pytest_benchmark compare --between=min,median --group-by=group --name=short --sort=name \
                   ${BASE} ${NEW} | tee benchmark_compare_${PYTHON}.txt
+              ${PYTHON} benchmark/report.py "${BASE}" "${NEW}" > benchmark_compare_${PYTHON}.md
           done 2>&1 | tee benchmarks.log
 
       - name: Create summary
@@ -127,8 +128,8 @@ jobs:
         run: |
           shopt -s nullglob
           { echo "## Benchmark results: origin/master vs. HEAD";
-            for RESULT in benchmark_compare_*.txt; do
-                echo; echo "### ${RESULT%.txt}"; echo; echo '```'; cat "${RESULT}"; echo '```';
+            for RESULT in benchmark_compare_*.md; do
+                echo; echo "### ${RESULT%.md}"; echo; cat "${RESULT}";
             done
           } >> $GITHUB_STEP_SUMMARY
 
