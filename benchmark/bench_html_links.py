@@ -11,6 +11,8 @@ BASE_URL = 'http://example.com/base/'
 STYLE_LINKS = 1500
 STYLE_ATTR_LINKS = 1000
 ATTR_LINKS = 3000
+SPARSE_ITEMS = 3000
+SPARSE_LINK_EVERY = 100
 
 
 def _prefix(link):
@@ -39,6 +41,24 @@ def _attribute_links():
         '<a href="/page/%(i)d.html">page %(i)d</a>'
         '<img src="img/%(i)d.png" alt="picture"/>\n' % {'i': i}
         for i in range(ATTR_LINKS // 2))
+
+
+def _sparse_link_attributes():
+    """Many ordinary attributes and a small number of href attributes."""
+    return '<html><body>%s</body></html>' % ''.join(
+        '<div class="card" id="c%(i)d" data-index="%(i)d" role="group">'
+        '<span class="label" title="item %(i)d" aria-label="item %(i)d">Details</span>'
+        '%(link)s</div>\n' % {
+            'i': i,
+            'link': '<a href="/item/%d" title="open item">Open</a>' % i
+            if i % SPARSE_LINK_EVERY == 0 else '',
+        }
+        for i in range(SPARSE_ITEMS))
+
+
+def _count_iterlinks(tree):
+    """Consume every result from iterlinks()."""
+    return sum(1 for _ in tree.iterlinks())
 
 
 def _page():
@@ -97,6 +117,12 @@ def fresh_tree(doc_name):
     return setup
 
 
+@pytest.fixture
+def sparse_link_tree():
+    "The parsed tree with many ordinary attributes and few links."
+    return html.fromstring(_sparse_link_attributes())
+
+
 @DOCUMENT_NAMES
 def test_rewrite_links(run_mutating, fresh_tree):
     run_mutating(lambda tree: tree.rewrite_links(_prefix), fresh_tree)
@@ -105,3 +131,7 @@ def test_rewrite_links(run_mutating, fresh_tree):
 @DOCUMENT_NAMES
 def test_make_links_absolute(run_mutating, fresh_tree):
     run_mutating(lambda tree: tree.make_links_absolute(BASE_URL), fresh_tree)
+
+
+def test_iterlinks_sparse_link_attributes(benchmark, sparse_link_tree):
+    benchmark(_count_iterlinks, sparse_link_tree)
