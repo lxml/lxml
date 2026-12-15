@@ -78,6 +78,9 @@ _iter_css_imports = re.compile(r'@import "(.*?)"').finditer
 _label_xpath = etree.XPath("//label[@for=$id]|//x:label[@for=$id]",
                            namespaces={'x':XHTML_NAMESPACE})
 _archive_re = re.compile(r'[^ ]+')
+# Characters that a URL cannot contain.  Browsers percent-encode them while
+# resolving a URL against a base URL, urljoin() passes them through unchanged.
+_sub_non_url_chars = re.compile(r'[\x00-\x20"<>`\x7f]').sub
 # The lookbehind only allows the leftmost possible match start (string start, ';' or '=')
 # and re.S lets the URL extend to the end, so that the search cannot take quadratic time.
 _parse_meta_refresh_url = re.compile(
@@ -88,6 +91,10 @@ def _iter_css_urls(text):
     # Every match ends with ')'.  Stop the search at the last one to avoid
     # rescanning the rest of the text for each unterminated "url(" (quadratic time).
     return _find_css_urls(text, 0, text.rfind(')') + 1)
+
+
+def _quote_non_url_chars(url):
+    return _sub_non_url_chars(lambda match: '%%%02X' % ord(match.group()), url)
 
 
 def _unquote_match(s, pos):
@@ -441,6 +448,10 @@ class HtmlMixin:
             b.drop_tree()
         if not base_href:
             return
+        # The href comes from the document and is resolved into every link,
+        # also into the ones in the text of <style> elements, which the HTML
+        # serialiser writes out unescaped.
+        base_href = _quote_non_url_chars(base_href)
         self.make_links_absolute(base_href, resolve_base_href=False,
                                  handle_failures=handle_failures)
 
