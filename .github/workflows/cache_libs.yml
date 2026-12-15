@@ -38,8 +38,7 @@ jobs:
       fail-fast: false
       matrix:
         os:
-          - "ubuntu-22.04"
-          - "ubuntu-22.04-arm"
+          - "ubuntu-24.04"
           - "macos-latest"
           - "windows-11-arm"
         include:
@@ -67,7 +66,7 @@ jobs:
           libs/*.xz
           libs/*.gz
           libs/*.zip
-        key: libs-${{ runner.os }}-${{ matrix.windows-arch == 'win32' && 'i686' || runner.arch }}-${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}-${{ env.LIBICONV_VERSION }}-${{ env.ZLIB_VERSION }}
+        key: libs-${{ runner.os }}-${{ matrix.windows-arch == 'win32' && 'i686' || '' }}-${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}-${{ env.LIBICONV_VERSION }}-${{ env.ZLIB_VERSION }}
 
     - name: Download latest libraries
       env:

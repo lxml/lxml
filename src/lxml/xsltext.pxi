@@ -171,7 +171,7 @@ cdef _registerXSLTExtensions(xslt.xsltTransformContext* c_ctxt,
 cdef void _callExtensionElement(xslt.xsltTransformContext* c_ctxt,
                                 xmlNode* c_context_node,
                                 xmlNode* c_inst_node,
-                                void* dummy) noexcept with gil:
+                                xslt.xsltElemPreComp* dummy) noexcept with gil:
     cdef _XSLTContext context
     cdef XSLTExtension extension
     cdef xmlNode* c_node
