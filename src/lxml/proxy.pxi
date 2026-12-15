@@ -132,6 +132,7 @@ cdef xmlDoc* _plainFakeRootDoc(_Document base_doc, xmlNode* c_node,
 cdef void _destroyFakeDoc(xmlDoc* c_base_doc, xmlDoc* c_doc) noexcept:
     # delete a temporary document
     cdef xmlNode* c_child
+    cdef xmlNode* c_last = NULL
     cdef xmlNode* c_parent
     cdef xmlNode* c_root
     if c_doc is c_base_doc:
@@ -143,7 +144,16 @@ cdef void _destroyFakeDoc(xmlDoc* c_base_doc, xmlDoc* c_doc) noexcept:
     c_child = c_root.children
     while c_child is not NULL:
         c_child.parent = c_parent
+        c_last = c_child
         c_child = c_child.next
+
+    # Children of the fake root may have been removed (e.g. whitespace by XSLT's xsl:strip-space),
+    # and children appended to the original element (e.g. by XSLT extension functions) only
+    # changed its own 'last' pointer.
+    if c_parent.children is not c_root.children:
+        c_parent.children = c_root.children
+    if c_parent.last is not c_last:
+        c_parent.last = c_last
 
     # prevent recursive removal of children
     c_root.children = c_root.last = NULL
