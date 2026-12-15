@@ -13,6 +13,8 @@ STYLE_ATTR_LINKS = 1000
 ATTR_LINKS = 3000
 SPARSE_ITEMS = 3000
 SPARSE_LINK_EVERY = 100
+MALFORMED_CSS_ITEMS = 100
+MALFORMED_REFRESH_ITEMS = 100
 
 
 def _prefix(link):
@@ -54,6 +56,30 @@ def _sparse_link_attributes():
             if i % SPARSE_LINK_EVERY == 0 else '',
         }
         for i in range(SPARSE_ITEMS))
+
+
+def _malformed_css_style_text():
+    """Stylesheet text with a valid URL before a short unterminated url()."""
+    return '<html><head>%s</head></html>' % ''.join(
+        '<style>.item-%(i)d { background: url("/img/%(i)d.png") url(</style>'
+        % {'i': i}
+        for i in range(MALFORMED_CSS_ITEMS))
+
+
+def _malformed_css_style_attribute():
+    """Style attributes with a valid URL before a short unterminated url()."""
+    return '<html><body>%s</body></html>' % ''.join(
+        '<div style="background: url(\'/img/%(i)d.png\') url(">item</div>'
+        % {'i': i}
+        for i in range(MALFORMED_CSS_ITEMS))
+
+
+def _malformed_meta_refresh():
+    """Refresh elements with a non-numeric delay and a quoted URL."""
+    return '<html><head>%s</head></html>' % ''.join(
+        '<meta http-equiv="refresh" content="soon; url=\'/item/%(i)d\'">'
+        % {'i': i}
+        for i in range(MALFORMED_REFRESH_ITEMS))
 
 
 def _count_iterlinks(tree):
@@ -123,6 +149,24 @@ def sparse_link_tree():
     return html.fromstring(_sparse_link_attributes())
 
 
+@pytest.fixture
+def malformed_css_style_text_tree():
+    "The parsed tree with malformed CSS in style element text."
+    return html.fromstring(_malformed_css_style_text())
+
+
+@pytest.fixture
+def malformed_css_style_attribute_tree():
+    "The parsed tree with malformed CSS in style attributes."
+    return html.fromstring(_malformed_css_style_attribute())
+
+
+@pytest.fixture
+def malformed_meta_refresh_tree():
+    "The parsed tree with malformed meta refresh delays."
+    return html.fromstring(_malformed_meta_refresh())
+
+
 @DOCUMENT_NAMES
 def test_rewrite_links(run_mutating, fresh_tree):
     run_mutating(lambda tree: tree.rewrite_links(_prefix), fresh_tree)
@@ -135,3 +179,15 @@ def test_make_links_absolute(run_mutating, fresh_tree):
 
 def test_iterlinks_sparse_link_attributes(benchmark, sparse_link_tree):
     benchmark(_count_iterlinks, sparse_link_tree)
+
+
+def test_iterlinks_malformed_css_style_text(benchmark, malformed_css_style_text_tree):
+    benchmark(_count_iterlinks, malformed_css_style_text_tree)
+
+
+def test_iterlinks_malformed_css_style_attribute(benchmark, malformed_css_style_attribute_tree):
+    benchmark(_count_iterlinks, malformed_css_style_attribute_tree)
+
+
+def test_iterlinks_malformed_meta_refresh(benchmark, malformed_meta_refresh_tree):
+    benchmark(_count_iterlinks, malformed_meta_refresh_tree)
