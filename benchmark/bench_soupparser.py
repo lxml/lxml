@@ -12,6 +12,7 @@ pytestmark = pytest.mark.lxml_only
 DEPTH = 500
 WIDTH = 3000
 RUNS = 6000
+ENTITY_ROWS = 2000
 
 
 def _page():
@@ -91,15 +92,29 @@ def _stray_end_tags():
         + '</body></html>')
 
 
+def _entity_heavy():
+    """Rows with named and numeric character references in text and attributes."""
+    row = (
+        '<tr><td class="a b">caf&eacute; &amp; cr&egrave;me %d &lt;x&gt;</td>'
+        '<td title="&quot;t%d&quot; &copy;">&nbsp;&mdash; &#169; &#x2014; text</td></tr>'
+    )
+    return (
+        '<html><head><title>Entities</title></head><body><table>'
+        + ''.join(row % (i, i) for i in range(ENTITY_ROWS))
+        + '</table></body></html>')
+
+
 DOCUMENTS = {
     'page': _page,
     'deep_chain': _deep_chain,
     'deep_mixed': _deep_mixed,
     'wide': _wide,
     'stray_end_tags': _stray_end_tags,
+    'entity_heavy': _entity_heavy,
 }
 
-DOCUMENT_NAMES = pytest.mark.parametrize("doc_name", DOCUMENTS)
+DOCUMENT_NAMES = pytest.mark.parametrize(
+    "doc_name", [name for name in DOCUMENTS if name != 'entity_heavy'])
 
 _html = {}
 _soups = {}
@@ -132,4 +147,15 @@ def test_fromstring(benchmark, html):
 
 @DOCUMENT_NAMES
 def test_convert_tree(benchmark, soup):
+    benchmark(soupparser.convert_tree, soup)
+
+
+@pytest.mark.parametrize("builder", ['html.parser', 'lxml'])
+@pytest.mark.parametrize("doc_name", ['entity_heavy'])
+def test_fromstring_entity_builder(benchmark, html, builder):
+    benchmark(soupparser.fromstring, html, features=builder)
+
+
+@pytest.mark.parametrize("doc_name", ['entity_heavy'])
+def test_convert_tree_entity_heavy(benchmark, soup):
     benchmark(soupparser.convert_tree, soup)
