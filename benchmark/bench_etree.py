@@ -18,10 +18,74 @@ SERIAL_TREES = on_trees(2, 3, 4)
 SERIAL_VARIANTS = text_attribute_variants((1, 0), (2, 0), (1, 1))
 COPY_VARIANTS = text_attribute_variants((0, 0), (1, 0), (2, 0), (1, 1))
 
+WALK_DEPTH = 2000
+COMMENT_RUNS = 3000
+
 
 ############################################################
 # Reading elements
 ############################################################
+
+def _deep_walk_tree():
+    root = etree.Element('root')
+    node = root
+    for _ in range(WALK_DEPTH):
+        node = etree.SubElement(node, 'node')
+        node.text = TEXT
+    return root
+
+
+def _comment_run_tree():
+    root = etree.Element('root')
+    root.text = TEXT
+    for i in range(COMMENT_RUNS):
+        comment = etree.Comment('comment %d' % i)
+        comment.tail = TEXT
+        root.append(comment)
+    return root
+
+
+@pytest.fixture
+def deep_walk_tree():
+    "A deep tree with text at each level."
+    return _deep_walk_tree()
+
+
+@pytest.fixture
+def comment_run_tree():
+    "A root with many comment siblings and text tails."
+    return _comment_run_tree()
+
+
+def _consume_iterwalk(root, events):
+    for event, element in etree.iterwalk(root, events=events):
+        pass
+
+
+def _consume_itertext(root):
+    for text in root.itertext():
+        pass
+
+
+@pytest.mark.lxml_only
+def test_iterwalk_deep(benchmark, deep_walk_tree):
+    benchmark(_consume_iterwalk, deep_walk_tree, ('start', 'end'))
+
+
+@pytest.mark.lxml_only
+def test_iterwalk_comment_runs(benchmark, comment_run_tree):
+    benchmark(_consume_iterwalk, comment_run_tree, ('start', 'end', 'comment'))
+
+
+@pytest.mark.lxml_only
+def test_itertext_deep(benchmark, deep_walk_tree):
+    benchmark(_consume_itertext, deep_walk_tree)
+
+
+@pytest.mark.lxml_only
+def test_itertext_comment_runs(benchmark, comment_run_tree):
+    benchmark(_consume_itertext, comment_run_tree)
+
 
 @on_trees(4)
 def test_iter_children(benchmark, root):
