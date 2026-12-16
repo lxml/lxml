@@ -1,0 +1,2 @@
+pytest>=8.0
+pytest-benchmark>=5.1
