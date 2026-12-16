@@ -173,7 +173,7 @@ jobs:
           - os: ubuntu-latest
             python-version: pypy-3.11
             #python-version: pypy-3.11
-            allowed_failure: true
+            #allowed_failure: true
             env: {
               STATIC_DEPS: true,
               LIBXML2_VERSION: "",
@@ -198,11 +198,11 @@ jobs:
           - os: ubuntu-latest
             python-version: pypy-3.11
             env: { STATIC_DEPS: false }
-            allowed_failure: true
+            #allowed_failure: true
           - os: ubuntu-latest
             python-version: pypy-3.12
             env: { STATIC_DEPS: false }
-            allowed_failure: true
+            #allowed_failure: true
 
           # MacOS sub-jobs
           # ==============
@@ -260,7 +260,7 @@ jobs:
             libs/*.xz
             libs/*.gz
             libs/*.zip
-          key: libs-${{ runner.os }}-${{ runner.arch }}-${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}-${{ env.LIBICONV_VERSION }}-${{ env.ZLIB_VERSION }}
+          key: libs-${{ runner.os }}-${{ contains(matrix.only, 'win32') && 'i686' || '' }}-${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}-${{ env.LIBICONV_VERSION }}-${{ env.ZLIB_VERSION }}
 
       - name: Run CI
         continue-on-error: ${{ matrix.allowed_failure || false }}
