@@ -307,15 +307,21 @@ cdef extern from "libxml/parser.h" nogil:
 cdef extern from *:
     """
     #if LIBXML_VERSION < 21400
+    typedef int xmlResourceType;
+    typedef int xmlParserInputFlags;
     typedef xmlParserErrors (* xmlResourceLoader) (
-        void *ctxt, const char *url, const char *publicId, int type, int flags, xmlParserInput **out);
+        void *ctxt, const char *url, const char *publicId,
+        xmlResourceType type, xmlParserInputFlags flags, xmlParserInput **out);
     #define xmlCtxtSetResourceLoader(ctxt, loader, data)   ((void) ((void) ctxt, (void) loader, (void) data))
     #endif
     """
 
+    ctypedef int xmlResourceType
+    ctypedef int xmlParserInputFlags
+
     ctypedef xmlParserErrors (*xmlResourceLoader)(
         void *context, const char *url, const char *publicId,
-        int type, int flags,  # actually "xmlResourceType type, xmlParserInputFlags flags"
+        xmlResourceType type, xmlParserInputFlags flags,
         xmlParserInput **out)
 
     cdef void xmlCtxtSetResourceLoader(xmlParserCtxt *c_ctxt, xmlResourceLoader c_loader, void* context)
