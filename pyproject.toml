@@ -49,12 +49,12 @@ environment.LXML_WITH_CYTHON = "true"
 [[tool.cibuildwheel.overrides]]
 select = "*linux_i686"
 inherit.environment = "append"
-environment.CFLAGS = "-O3 -g1 -pipe -fPIC -flto -march=x86_64 -mtune=generic -mno-ssse3 -DNDEBUG"
+environment.CFLAGS = "-O3 -g1 -pipe -fPIC -flto -march=x86-64 -mtune=generic -mno-ssse3 -DNDEBUG"
 
 [[tool.cibuildwheel.overrides]]
 select = "*linux_x86_64"
 inherit.environment = "append"
-environment.CFLAGS = "-O3 -g1 -pipe -fPIC -flto -march=x86_64 -mtune=generic -mno-ssse3 -DNDEBUG"
+environment.CFLAGS = "-O3 -g1 -pipe -fPIC -flto -march=x86-64 -mtune=generic -mno-ssse3 -DNDEBUG"
 
 [[tool.cibuildwheel.overrides]]
 select = "*linux_aarch64"

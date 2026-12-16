@@ -47,7 +47,7 @@ jobs:
     #if: false
 
     env:
-      CFLAGS: -march=x86_64 -O3 -flto -fPIC -g -Wall -Wextra
+      CFLAGS: -march=x86-64 -O3 -flto -fPIC -g -Wall -Wextra
       CCACHE_SLOPPINESS: "pch_defines,time_macros"
       CCACHE_COMPRESS: 1
       CCACHE_COMPRESSLEVEL: 5
