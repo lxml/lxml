@@ -25,6 +25,8 @@ cdef extern from "libxslt/xsltInternals.h" nogil:
     ctypedef struct xsltDocument:
         xmlDoc* doc
 
+    ctypedef struct xsltElemPreComp
+
     ctypedef struct xsltStylesheet:
         xmlChar* encoding
         xmlDoc* doc
@@ -60,7 +62,7 @@ cdef extern from "libxslt/extensions.h" nogil:
     ctypedef void (*xsltTransformFunction)(xsltTransformContext* ctxt,
                                            xmlNode* context_node,
                                            xmlNode* inst,
-                                           void* precomp_unused) noexcept
+                                           xsltElemPreComp* precomp_unused) noexcept
 
     cdef int xsltRegisterExtFunction(xsltTransformContext* ctxt,
                                      const_xmlChar* name,
@@ -124,10 +126,10 @@ cdef extern from "libxslt/xsltutils.h" nogil:
     cdef xmlGenericErrorFunc xsltGenericError
     cdef void *xsltGenericErrorContext
     cdef void xsltSetGenericErrorFunc(
-        void* ctxt, void (*handler)(void* ctxt, char* msg, ...) nogil)
+        void* ctxt, void (*handler)(void* ctxt, const char* msg, ...) nogil)
     cdef void xsltSetTransformErrorFunc(
         xsltTransformContext*, void* ctxt,
-        void (*handler)(void* ctxt, char* msg, ...) nogil)
+        void (*handler)(void* ctxt, const char* msg, ...) nogil)
     cdef void xsltTransformError(xsltTransformContext* ctxt,
                                  xsltStylesheet* style,
                                  xmlNode* node, char* msg, ...)

@@ -1683,7 +1683,7 @@ cdef int _linkChild(xmlNode* c_parent, xmlNode* c_node) except -1:
     """
     assert _isElement(c_node)
     c_node.parent = c_parent
-    if c_parent.children is NULL:
+    if c_parent.last is NULL:
         c_parent.children = c_parent.last = c_node
     else:
         c_node.prev = c_parent.last
