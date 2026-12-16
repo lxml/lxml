@@ -72,6 +72,31 @@ class ErrorTestCase(HelperTestCase):
         else:
             self.fail('test_broken.xml should raise an etree.XMLSyntaxError')
 
+    def test_log_entry_message_and_filename(self):
+        # Decoded on first access, then returned from the entry.
+        broken_xml_name = 'test_broken.xml'
+        broken_xml_path = os.path.join(os.path.dirname(__file__), broken_xml_name)
+        parser = etree.XMLParser(recover=True)
+        etree.parse(broken_xml_path, parser)
+        entry = parser.error_log[0]
+
+        message = entry.message
+        self.assertIn('mismatch', message)
+        self.assertFalse(message.endswith('\n'))
+        self.assertIs(message, entry.message)
+
+        filename = entry.filename
+        self.assertTrue(filename.endswith(broken_xml_name), filename)
+        self.assertIs(filename, entry.filename)
+
+    def test_log_entry_without_filename(self):
+        parser = etree.XMLParser(recover=True)
+        etree.fromstring('<a><b></c></b></a>', parser)
+        entry = parser.error_log[0]
+
+        self.assertEqual('<string>', entry.filename)
+        self.assertIn('mismatch', entry.message)
+
 
 def test_suite():
     suite = unittest.TestSuite()

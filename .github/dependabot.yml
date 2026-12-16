@@ -12,6 +12,26 @@ updates:
       github-actions:
         patterns:
           - "*"
+        exclude-patterns:
+          # Create separate PRs for cibuildwheel to evaluate them independently.
+          - "pypa/cibuildwheel"
+
+  - package-ecosystem: "github-actions"
+    target-branch: "lxml-6.2"
+    directory: "/"
+    schedule:
+      # Check for updates to GitHub Actions every week
+      interval: "weekly"
+    rebase-strategy: auto
+    groups:
+      github-actions:
+        update-types:
+          - "version-update:semver-patch"
+        patterns:
+          - "*"
+        exclude-patterns:
+          # Create separate PRs for cibuildwheel to evaluate them independently.
+          - "pypa/cibuildwheel"
 
   # - package-ecosystem: "github-actions"
   #   target-branch: "lxml-6.1"
