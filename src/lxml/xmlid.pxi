@@ -194,7 +194,7 @@ cdef class _IDDict:
         return self._items
 
 
-cdef void _collectIdHashItemList(void* payload, void* context, xmlChar* name) noexcept:
+cdef void _collectIdHashItemList(void* payload, void* context, const_xmlChar* name) noexcept:
     # collect elements from ID attribute hash table
     cdef list lst
     c_id = <tree.xmlID*>payload
@@ -205,7 +205,7 @@ cdef void _collectIdHashItemList(void* payload, void* context, xmlChar* name) no
     lst.append( (funicode(name), element) )
 
 
-cdef void _collectIdHashKeys(void* payload, void* collect_list, xmlChar* name) noexcept:
+cdef void _collectIdHashKeys(void* payload, void* collect_list, const_xmlChar* name) noexcept:
     c_id = <tree.xmlID*>payload
     if c_id is NULL or c_id.attr is NULL or c_id.attr.parent is NULL:
         return
