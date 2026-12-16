@@ -132,6 +132,7 @@ cdef xmlDoc* _plainFakeRootDoc(_Document base_doc, xmlNode* c_node,
 cdef void _destroyFakeDoc(xmlDoc* c_base_doc, xmlDoc* c_doc) noexcept:
     # delete a temporary document
     cdef xmlNode* c_child
+    cdef xmlNode* c_last = NULL
     cdef xmlNode* c_parent
     cdef xmlNode* c_root
     if c_doc is c_base_doc:
@@ -143,7 +144,16 @@ cdef void _destroyFakeDoc(xmlDoc* c_base_doc, xmlDoc* c_doc) noexcept:
     c_child = c_root.children
     while c_child is not NULL:
         c_child.parent = c_parent
+        c_last = c_child
         c_child = c_child.next
+
+    # Children of the fake root may have been removed (e.g. whitespace by XSLT's xsl:strip-space),
+    # and children appended to the original element (e.g. by XSLT extension functions) only
+    # changed its own 'last' pointer.
+    if c_parent.children is not c_root.children:
+        c_parent.children = c_root.children
+    if c_parent.last is not c_last:
+        c_parent.last = c_last
 
     # prevent recursive removal of children
     c_root.children = c_root.last = NULL
@@ -567,6 +577,7 @@ cdef inline void _fixDocChildren(xmlNode* c_child, xmlDoc* c_doc) noexcept:
 cdef int _fixCNs(_Document doc, xmlNode* c_start_node, xmlNode* c_node,
                  _nscache* c_ns_cache, xmlNs* c_del_ns_list) except -1:
     cdef xmlNs* c_ns = NULL
+    cdef xmlNs* c_old_ns
     cdef bint is_prefixed_attr = (c_node.type == tree.XML_ATTRIBUTE_NODE and c_node.ns.prefix)
 
     for ns_map in c_ns_cache.ns_map[:c_ns_cache.last]:
@@ -586,8 +597,11 @@ cdef int _fixCNs(_Document doc, xmlNode* c_start_node, xmlNode* c_node,
             c_ns = doc._findOrBuildNodeNs(
                 c_start_node, c_node.ns.href, c_node.ns.prefix,
                 c_node.type == tree.XML_ATTRIBUTE_NODE)
+            c_old_ns = c_node.ns
             c_node.ns = c_ns
-            _appendToNsCache(c_ns_cache, c_node.ns, c_ns)
+            # Map the original declaration (not the new one) so that the
+            # following nodes that use it find the replacement in the cache.
+            _appendToNsCache(c_ns_cache, c_old_ns, c_ns)
         except:
             _cleanUpFromNamespaceAdaptation(c_start_node, c_ns_cache, c_del_ns_list)
             raise
