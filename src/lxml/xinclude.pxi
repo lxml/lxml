@@ -61,21 +61,24 @@ cdef class XInclude:
 
         try:
             self._error_log.connect()
+            doc = node._doc
+            doc.lock_write()
+            # XInclude parses the included documents with the names dict.  Replace the
+            # global resource loader of libxml2 < 2.14 only once we own the dict, since a
+            # parser that owned it before resets the loader when it ends.
+            names_dict = doc.lock_dict_owned()
             old_loader = _register_resource_loader()
             try:
-                doc = node._doc
-                doc.lock_write()
-                try:
-                    with nogil:
-                        if tree.LIBXML_VERSION >= 21400:
-                            result = xinclude.xmlXIncludeProcessNode(xctxt, node._c_node)
-                        else:
-                            result = xinclude.xmlXIncludeProcessTreeFlagsData(
-                                node._c_node, parse_options, context_ptr)
-                finally:
-                    doc.unlock_write()
+                with nogil:
+                    if tree.LIBXML_VERSION >= 21400:
+                        result = xinclude.xmlXIncludeProcessNode(xctxt, node._c_node)
+                    else:
+                        result = xinclude.xmlXIncludeProcessTreeFlagsData(
+                            node._c_node, parse_options, context_ptr)
             finally:
                 _reset_resource_loader(old_loader)
+                _unlockDictOwned(names_dict)
+                doc.unlock_write()
                 self._error_log.disconnect()
         finally:
             xinclude.xmlXIncludeFreeContext(xctxt)

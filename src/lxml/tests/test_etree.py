@@ -20,6 +20,7 @@ import operator
 import pathlib
 import platform
 import shutil
+import subprocess
 import tempfile
 import textwrap
 import zlib
@@ -902,7 +903,6 @@ class ETreeOnlyTestCase(HelperTestCase):
         parser = XMLParser(target=etree.TreeBuilder())
         self.assertRaises(self.etree.XMLSyntaxError, fromstring, xml, parser)
 
-    @unittest.skipIf(IS_PYPY, "currently crashes PyPy")
     def test_parser_reentry_from_target(self):
         fromstring = self.etree.fromstring
         XMLParser = self.etree.XMLParser
@@ -1434,6 +1434,45 @@ class ETreeOnlyTestCase(HelperTestCase):
                            "start-sub", "end-sub", "comment-c", "data-B",
                            "end-root", "comment-d"],
                           events)
+
+    def test_parser_target_doctype_internal_subset(self):
+        events = []
+        class Target:
+            def doctype(self, name, public_id, system_id):
+                events.append(("doctype", name, public_id, system_id))
+            def start(self, tag, attrib):
+                events.append(("start", tag, dict(attrib)))
+            def end(self, tag):
+                events.append(("end", tag))
+            def data(self, data):
+                events.append(("data", data))
+            def close(self):
+                return "DONE"
+
+        parser = self.etree.XMLParser(target=Target(), attribute_defaults=True)
+        parser.feed(b'<!DOCTYPE root [<!ENTITY e "EE"><!ATTLIST root a CDATA "dflt">]>'
+                    b'<root>&e;</root>')
+        done = parser.close()
+
+        self.assertEqual("DONE", done)
+        self.assertEqual([("doctype", "root", None, None),
+                          ("start", "root", {"a": "dflt"}),
+                          ("data", "EE"),
+                          ("end", "root")],
+                         events)
+
+        # Same with a pull parser that receives the input in small chunks.
+        del events[:]
+        parser = self.etree.XMLPullParser(target=Target())
+        data = b'<!DOCTYPE root [<!ENTITY e "EE">]><root>&e;</root>'
+        for i in range(0, len(data), 3):
+            parser.feed(data[i:i+3])
+        self.assertEqual("DONE", parser.close())
+        self.assertEqual([("doctype", "root", None, None),
+                          ("start", "root", {}),
+                          ("data", "EE"),
+                          ("end", "root")],
+                         events)
 
     def test_parser_target_pi(self):
         events = []
@@ -3634,6 +3673,28 @@ class ETreeOnlyTestCase(HelperTestCase):
             ('<root xmlns:ns="%s"><ns:baz/></root>' % ns_href).encode('utf-8'),
             self.etree.tostring(two))
 
+    def test_namespaces_move_replaces_outer_declaration_consistently(self):
+        # Elements that shared a namespace declaration from outside of the moved
+        # subtree must all use the same replacement, even if a prefixed attribute
+        # in between required an additional, prefixed declaration.
+        source = self.etree.fromstring(
+            '<r xmlns:p="urn:x"><p:box><p:a/><p:b p:attr="1"/><p:c/></p:box></r>')
+        target = self.etree.fromstring('<dst xmlns="urn:x"/>')
+        target.append(source[0])
+        self.assertEqual(
+            b'<dst xmlns="urn:x"><box xmlns:p="urn:x"><a/><b p:attr="1"/><c/></box></dst>',
+            self.etree.tostring(target))
+
+    def test_namespaces_remove_subtree_with_outer_declaration(self):
+        root = self.etree.fromstring(
+            '<r xmlns:p="urn:p"><p:box><p:a p:x="1"/><p:a p:x="2"/><p:a p:x="3"/></p:box></r>')
+        box = root[0]
+        root.remove(box)
+        self.assertEqual(
+            b'<p:box xmlns:p="urn:p"><p:a p:x="1"/><p:a p:x="2"/><p:a p:x="3"/></p:box>',
+            self.etree.tostring(box))
+        self.assertEqual(b'<r xmlns:p="urn:p"/>', self.etree.tostring(root))
+
     def test_namespace_cleanup(self):
         xml = (
             b'<foo xmlns="F" xmlns:x="x">'
@@ -5422,7 +5483,6 @@ class ETreeOnlyTestCase(HelperTestCase):
         result = tostring(a, encoding='unicode', pretty_print=True)
         self.assertEqual(result, "<a>\n  <b/>\n  <c/>\n</a>\n")
 
-    @unittest.skipIf(IS_PYPY, "currently crashes PyPy")
     def test_pypy_proxy_collect(self):
         root = etree.Element('parent')
         etree.SubElement(root, 'child')
@@ -5609,6 +5669,57 @@ class ETreeOnlyTestCase(HelperTestCase):
         # make sure it wasn't deallocated
         self.assertEqual('child1', c2.getprevious().tag)
         self.assertEqual('abc', c2.getprevious().tail)
+
+    @unittest.skipIf(IS_PYPY, "relies on CPython reference counting")
+    def test_move_releases_looked_up_proxies_outside_proxy_lock(self):
+        # GH-572: moveNodeToDocument() looks up the proxies of the moved subtree
+        # while it holds the non-reentrant proxy lock.  If it releases the last
+        # reference to one of them under that lock, _Element.__del__ takes the
+        # same lock and deadlocks.
+        #
+        # An element factory of TreeBuilder returns a root element 'x' with a
+        # child 'c' from its own document.  TreeBuilder then moves 'x' into the
+        # tree without holding on to its document, so that the document is only
+        # kept alive by the proxies that moveNodeToDocument() is about to update.
+        # The moved element is still referenced by the builder.  Deallocating the
+        # document inside the locked section drops the last reference to its
+        # parser, whose finalizer clears the only other reference to 'c' there.
+        script = textwrap.dedent("""
+            from lxml import etree
+
+            holder = []
+
+            class Parser(etree.XMLParser):
+                def __del__(self):
+                    holder.clear()
+
+            def factory(tag, attrib):
+                if tag == 'root':
+                    return etree.Element(tag)
+                element = etree.fromstring('<x><c/></x>', Parser())
+                holder.append(element[0])
+                return element
+
+            builder = etree.TreeBuilder(element_factory=factory)
+            builder.start('root', {})
+            builder.start('x', {})
+            builder.end('x')
+            builder.end('root')
+            assert not holder
+        """)
+        env = dict(os.environ)
+        lxml_parent = os.path.dirname(os.path.dirname(os.path.abspath(etree.__file__)))
+        env['PYTHONPATH'] = os.pathsep.join(
+            [lxml_parent] + ([env['PYTHONPATH']] if env.get('PYTHONPATH') else []))
+
+        try:
+            result = subprocess.run(
+                [sys.executable, '-c', script], env=env, timeout=30,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                universal_newlines=True)
+        except subprocess.TimeoutExpired:
+            self.fail("moveNodeToDocument() deadlocked on the proxy lock")
+        self.assertEqual(0, result.returncode, result.stdout)
 
     def test_parse_source_pathlike(self):
         etree = self.etree
