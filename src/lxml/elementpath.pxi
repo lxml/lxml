@@ -253,17 +253,22 @@ cdef class _MultiTagMatcher:
         """
         Look up the tag names in the doc dict to enable string pointer comparisons.
         """
+        cdef size_t dict_size
         same_doc = doc is self._cached_doc
         if same_doc and self._all_tags_in_dict:
             # All tags were already found in the document dict => dict growth is irrelevant.
             return 0
 
-        cdef size_t dict_size = tree.xmlDictSize(doc._c_doc.dict)
-        if same_doc and dict_size == self._cached_doc_dict_size:
-            # doc and dict didn't change => names are already cached.
-            return 0
+        names_dict = doc.lock_dict()
+        try:
+            dict_size = tree.xmlDictSize(doc._c_doc.dict)
+            if same_doc and dict_size == self._cached_doc_dict_size:
+                # doc and dict didn't change => names are already cached.
+                return 0
 
-        self._cacheTags(doc, force_into_dict)
+            self._cacheTags(doc, force_into_dict)
+        finally:
+            _unlockDict(names_dict)
         self._cached_doc = doc
         self._cached_doc_dict_size = dict_size
         return 0

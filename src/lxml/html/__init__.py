@@ -400,7 +400,7 @@ class HtmlMixin:
                 raise TypeError(
                     "No base_url given, and the document has no base_url")
         if resolve_base_href:
-            self.resolve_base_href()
+            self.resolve_base_href(handle_failures=handle_failures)
 
         if handle_failures == 'ignore':
             def link_repl(href):
@@ -421,7 +421,7 @@ class HtmlMixin:
             raise ValueError(
                 "unexpected value for handle_failures: %r" % handle_failures)
 
-        self.rewrite_links(link_repl)
+        self.rewrite_links(link_repl, resolve_base_href=False)
 
     def resolve_base_href(self, handle_failures=None):
         """
@@ -801,6 +801,8 @@ def fragment_fromstring(html, create_parent=False, base_url=None,
         if not isinstance(create_parent, str):
             create_parent = 'div'
         new_root = Element(create_parent)
+        if base_url is not None:
+            new_root.getroottree().docinfo.URL = base_url
         if elements:
             if isinstance(elements[0], str):
                 new_root.text = elements[0]
