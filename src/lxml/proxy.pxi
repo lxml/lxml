@@ -84,10 +84,10 @@ cdef inline int _unregisterProxy(_Element proxy) except -1:
 ################################################################################
 # temporarily make a node the root node of its document
 
-cdef xmlDoc* _fakeRootDoc(xmlDoc* c_base_doc, xmlNode* c_node) except NULL:
-    return _plainFakeRootDoc(c_base_doc, c_node, 1)
+cdef xmlDoc* _fakeRootDoc(_Document base_doc, xmlNode* c_node) except NULL:
+    return _plainFakeRootDoc(base_doc, c_node, 1)
 
-cdef xmlDoc* _plainFakeRootDoc(xmlDoc* c_base_doc, xmlNode* c_node,
+cdef xmlDoc* _plainFakeRootDoc(_Document base_doc, xmlNode* c_node,
                                bint with_siblings) except NULL:
     # build a temporary document that has the given node as root node
     # note that copy and original must not be modified during its lifetime!!
@@ -96,6 +96,7 @@ cdef xmlDoc* _plainFakeRootDoc(xmlDoc* c_base_doc, xmlNode* c_node,
     cdef xmlNode* c_root
     cdef xmlNode* c_new_root
     cdef xmlDoc*  c_doc
+    cdef xmlDoc* c_base_doc = base_doc._c_doc
     if with_siblings or (c_node.prev is NULL and c_node.next is NULL):
         c_root = tree.xmlDocGetRootElement(c_base_doc)
         if c_root is c_node:
@@ -103,7 +104,10 @@ cdef xmlDoc* _plainFakeRootDoc(xmlDoc* c_base_doc, xmlNode* c_node,
             return c_base_doc
 
     c_doc  = _copyDoc(c_base_doc, 0)                   # non recursive!
+    # The copy uses the names dict of the base document.
+    names_dict = base_doc.lock_dict()
     c_new_root = tree.xmlDocCopyNode(c_node, c_doc, 2) if c_doc is not NULL else NULL # non recursive!
+    _unlockDict(names_dict)
     if c_new_root is NULL:
         raise MemoryError()
     tree.xmlDocSetRootElement(c_doc, c_new_root)
@@ -128,6 +132,7 @@ cdef xmlDoc* _plainFakeRootDoc(xmlDoc* c_base_doc, xmlNode* c_node,
 cdef void _destroyFakeDoc(xmlDoc* c_base_doc, xmlDoc* c_doc) noexcept:
     # delete a temporary document
     cdef xmlNode* c_child
+    cdef xmlNode* c_last = NULL
     cdef xmlNode* c_parent
     cdef xmlNode* c_root
     if c_doc is c_base_doc:
@@ -139,7 +144,16 @@ cdef void _destroyFakeDoc(xmlDoc* c_base_doc, xmlDoc* c_doc) noexcept:
     c_child = c_root.children
     while c_child is not NULL:
         c_child.parent = c_parent
+        c_last = c_child
         c_child = c_child.next
+
+    # Children of the fake root may have been removed (e.g. whitespace by XSLT's xsl:strip-space),
+    # and children appended to the original element (e.g. by XSLT extension functions) only
+    # changed its own 'last' pointer.
+    if c_parent.children is not c_root.children:
+        c_parent.children = c_root.children
+    if c_parent.last is not c_last:
+        c_parent.last = c_last
 
     # prevent recursive removal of children
     c_root.children = c_root.last = NULL
@@ -563,6 +577,7 @@ cdef inline void _fixDocChildren(xmlNode* c_child, xmlDoc* c_doc) noexcept:
 cdef int _fixCNs(_Document doc, xmlNode* c_start_node, xmlNode* c_node,
                  _nscache* c_ns_cache, xmlNs* c_del_ns_list) except -1:
     cdef xmlNs* c_ns = NULL
+    cdef xmlNs* c_old_ns
     cdef bint is_prefixed_attr = (c_node.type == tree.XML_ATTRIBUTE_NODE and c_node.ns.prefix)
 
     for ns_map in c_ns_cache.ns_map[:c_ns_cache.last]:
@@ -582,8 +597,11 @@ cdef int _fixCNs(_Document doc, xmlNode* c_start_node, xmlNode* c_node,
             c_ns = doc._findOrBuildNodeNs(
                 c_start_node, c_node.ns.href, c_node.ns.prefix,
                 c_node.type == tree.XML_ATTRIBUTE_NODE)
+            c_old_ns = c_node.ns
             c_node.ns = c_ns
-            _appendToNsCache(c_ns_cache, c_node.ns, c_ns)
+            # Map the original declaration (not the new one) so that the
+            # following nodes that use it find the replacement in the cache.
+            _appendToNsCache(c_ns_cache, c_old_ns, c_ns)
         except:
             _cleanUpFromNamespaceAdaptation(c_start_node, c_ns_cache, c_del_ns_list)
             raise

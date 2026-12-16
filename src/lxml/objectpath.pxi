@@ -228,7 +228,9 @@ cdef _find_object_path(_Element root, _ObjectPath* c_path, Py_ssize_t c_path_len
         c_path += 1
         if c_path[0].href is not NULL:
             c_href = c_path[0].href # otherwise: keep parent namespace
+        names_dict = cetree.lock_dict(root._doc)
         c_name = tree.xmlDictExists(c_node.doc.dict, c_path[0].name, -1)
+        cetree.unlock_dict(names_dict)
         if c_name is NULL:
             c_name = c_path[0].name
             c_node = NULL
@@ -274,7 +276,9 @@ cdef _create_object_path(_Element root, _ObjectPath* c_path,
         if c_path[0].href is not NULL:
             c_href = c_path[0].href # otherwise: keep parent namespace
         c_index = c_path[0].index
+        names_dict = cetree.lock_dict(root._doc)
         c_name = tree.xmlDictExists(c_node.doc.dict, c_path[0].name, -1)
+        cetree.unlock_dict(names_dict)
         if c_name is NULL:
             c_name = c_path[0].name
             c_child = NULL
