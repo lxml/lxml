@@ -483,7 +483,7 @@ cdef extern from "libxml/xmlIO.h":
     ctypedef int (*xmlInputCloseCallback)(void* context) noexcept nogil
 
     ctypedef int (*xmlOutputWriteCallback)(void* context,
-                                           char* buffer, int len) noexcept
+                                           const char* buffer, int len) noexcept
     ctypedef int (*xmlOutputCloseCallback)(void* context) noexcept
 
     cdef xmlOutputBuffer* xmlAllocOutputBuffer(

@@ -61,3 +61,4 @@ src/lxml/etree_api.h
 src/lxml/lxml.etree.c
 src/lxml/lxml.etree.h
 src/lxml/lxml.etree_api.h
+.benchmarks/
