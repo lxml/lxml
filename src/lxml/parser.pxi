@@ -630,8 +630,9 @@ cdef xmlparser.xmlParserInput* _local_resolver(const_char* c_url, const_char* c_
 
 
 cdef xmlerror.xmlParserErrors _local_resource_loader(
-        void *c_context_ptr, const char *c_url, const char *c_pubid, int type, int flags, xmlparser.xmlParserInput **c_input_out) noexcept nogil:
-    # actually "xmlResourceType type, xmlParserInputFlags flags"
+        void *c_context_ptr, const char *c_url, const char *c_pubid,
+        xmlparser.xmlResourceType type, xmlparser.xmlParserInputFlags flags,
+        xmlparser.xmlParserInput **c_input_out) noexcept nogil:
     # New libxml2 2.14+ interface.
 
     return _local_resource_loader_internal(
