@@ -657,7 +657,7 @@ cdef class _FilelikeWriter:
             raise IOError, "Could not create I/O writer context."
         return c_buffer
 
-    cdef int write(self, char* c_buffer, int size) noexcept:
+    cdef int write(self, const char* c_buffer, int size) noexcept:
         try:
             if self._filelike is None:
                 raise IOError, "File is already closed"
@@ -666,7 +666,7 @@ cdef class _FilelikeWriter:
                 py_buffer = <bytes>c_buffer[:size]
                 self._filelike.write(py_buffer)
             else:
-                self._mview.point_buffer(c_buffer, size)
+                self._mview.point_buffer(<char*>c_buffer, size)
                 self._filelike.write(self._mview)
         except:
             size = -1
@@ -688,7 +688,7 @@ cdef class _FilelikeWriter:
             return retval  # and swallow any further exceptions
 
 
-cdef int _writeFilelikeWriter(void* ctxt, char* c_buffer, int length) noexcept:
+cdef int _writeFilelikeWriter(void* ctxt, const char* c_buffer, int length) noexcept:
     return (<_FilelikeWriter>ctxt).write(c_buffer, length)
 
 
