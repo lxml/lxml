@@ -341,8 +341,11 @@ cdef void _writeDtdToBuffer(tree.xmlOutputBuffer* c_buffer,
         sys_url = NULL
     # An HTML parser ends the declaration at the first '>', also inside the
     # quoted identifier, so the rest of it would become document content.
-    # A public ID is not valid without the system ID, so drop both.
-    if (public_id and cstring_h.strchr(<const char*> public_id, b'>')
+    # Identifiers set through DocInfo reject '>', but a parsed document can
+    # carry one, and an HTML declaration cannot hold it at all.  A public ID
+    # is not valid without the system ID, so leave out both.
+    if c_method == OUTPUT_METHOD_HTML and (
+            public_id and cstring_h.strchr(<const char*> public_id, b'>')
             or sys_url and cstring_h.strchr(<const char*> sys_url, b'>')):
         public_id = sys_url = NULL
 

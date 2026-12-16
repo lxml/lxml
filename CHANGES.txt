@@ -102,9 +102,10 @@ Bugs fixed
   serialised output.  HTML attribute names containing ``=`` are also rejected now, here and in ``htmlfile``.
   Patch by Anaya Williams.
 
-* A DOCTYPE public or system identifier that contained ``>`` was written into the declaration
-  verbatim, although an HTML parser ends the declaration at that character, so the rest of the
-  identifier became markup in the output.  Such an identifier is now left out.
+* ``docinfo.system_url`` rejects a system identifier containing ``>`` now, as ``docinfo.public_id``
+  already did for a public identifier.  An HTML parser ends the DOCTYPE declaration at that
+  character, also inside the quoted identifier, so the rest of it became markup in HTML output.
+  A parsed identifier containing ``>`` is left out of the declaration when serialising as HTML.
 
 * GHSA-59qx-3jjv-x996: The fix in lxml 6.2.0 did not work with libxml2 < 2.13, which parses entities
   in a separate parser context.  ``iterparse()`` and ``XMLPullParser`` could still crash with it

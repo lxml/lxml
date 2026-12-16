@@ -4838,15 +4838,25 @@ class ETreeOnlyTestCase(HelperTestCase):
         self.assertEqual(xml.replace(b'<!DOCTYPE root>', doctype_string),
                           etree.tostring(tree, doctype=doctype_string))
 
-    def test_doctype_external_id_with_gt(self):
+    def test_doctype_external_id_with_gt_rejected(self):
+        etree = self.etree
+        tree = etree.parse(BytesIO(b'<!DOCTYPE root>\n<root/>'))
+        self.assertRaises(ValueError, setattr, tree.docinfo,
+                          'system_url', 'x><script>1</script>')
+        self.assertRaises(ValueError, setattr, tree.docinfo,
+                          'public_id', 'x><script>1</script>')
+        self.assertEqual(None, tree.docinfo.system_url)
+        self.assertEqual(None, tree.docinfo.public_id)
+
+    def test_doctype_external_id_with_gt_in_html_output(self):
         etree = self.etree
         for doctype in (b'<!DOCTYPE root SYSTEM "x><script>1</script>">',
                         b'<!DOCTYPE root PUBLIC "pub" "x><script>1</script>">'):
             tree = etree.parse(BytesIO(doctype + b'\n<root/>'))
-            self.assertEqual(tree.docinfo.system_url, 'x><script>1</script>')
-            self.assertEqual('<!DOCTYPE root>', tree.docinfo.doctype)
-            self.assertEqual(b'<!DOCTYPE root>\n<root/>',
-                             etree.tostring(tree))
+            self.assertEqual('x><script>1</script>', tree.docinfo.system_url)
+            # XML keeps it and reparses it as the same identifier.
+            self.assertEqual(doctype + b'\n<root/>', etree.tostring(tree))
+            # An HTML declaration cannot hold it, so it is left out.
             self.assertEqual(b'<!DOCTYPE root>\n<root></root>',
                              etree.tostring(tree, method='html'))
 
