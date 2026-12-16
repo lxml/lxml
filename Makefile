@@ -31,7 +31,7 @@ MANYLINUX_IMAGES= \
 	musllinux_1_1_x86_64 \
     musllinux_1_1_aarch64
 
-.PHONY: all inplace rebuild-sdist sdist build require-cython wheel_manylinux wheel
+.PHONY: bench bench_inplace bench-save bench-compare bench-docs all inplace rebuild-sdist sdist build require-cython wheel_manylinux wheel
 
 all: inplace
 
@@ -73,7 +73,7 @@ wheel_%: dist/lxml-$(LXMLVERSION).tar.gz
 		-e AR=gcc-ar \
 		-e NM=gcc-nm \
 		-e RANLIB=gcc-ranlib \
-		-e CFLAGS="$(MANYLINUX_CFLAGS) $(if $(patsubst %aarch64,,$@),-march=core2,-march=armv8-a -mtune=cortex-a72)" \
+		-e CFLAGS="$(MANYLINUX_CFLAGS) $(if $(patsubst %aarch64,,$@),-march=x86-64,-march=armv8-a -mtune=cortex-a72)" \
 		-e LDFLAGS="$(MANYLINUX_LDFLAGS)" \
 		-e STATIC_DEPS="${STATIC_DEPS}" \
 		-e LIBXML2_VERSION="$(MANYLINUX_LIBXML2_VERSION)" \
@@ -112,11 +112,43 @@ gdb_test_inplace: inplace
 	@echo "file $(PYTHON)\nrun test.py" > .gdb.command
 	gdb -x .gdb.command -d src -d src/lxml
 
+# The benchmarks need the pytest plugins from benchmark-requirements.txt.
+BENCH_PYTEST=PYTHONPATH=src $(PYTHON) -m pytest benchmark
+BENCHFLAGS=
+# Fail 'bench-compare' if a benchmark gets slower than this, e.g. "mean:5%".
+BENCH_THRESHOLD?=min:15%
+
+# Coverage tracing slows down the compiled modules, so the benchmarks never use a coverage build.
+# Run "make clean" first if the modules in src/ were built with coverage.
+bench_inplace bench-save bench-compare bench-docs: CYTHON_WITH_COVERAGE=
+
 bench_inplace: inplace
-	$(PYTHON) benchmark/bench_etree.py -i
-	$(PYTHON) benchmark/bench_xpath.py -i
-	$(PYTHON) benchmark/bench_xslt.py -i
-	$(PYTHON) benchmark/bench_objectify.py -i
+	$(BENCH_PYTEST) $(BENCHFLAGS)
+
+# Save the timings of the current build as the baseline for 'bench-compare'.
+bench-save: inplace
+	$(BENCH_PYTEST) --benchmark-save=base $(BENCHFLAGS)
+
+# Compare against the latest 'bench-save' run of the current Python and print a one-line-per-benchmark table.
+# The table is printed even if a benchmark exceeds BENCH_THRESHOLD, and the target then still fails.
+bench-compare: inplace
+	@dir=.benchmarks/`$(PYTHON) -c 'from pytest_benchmark.utils import get_machine_id; print(get_machine_id())'`; \
+	base=`ls $$dir/*_base.json | tail -n 1`; \
+	$(BENCH_PYTEST) --benchmark-save=compare --benchmark-compare=$$base \
+		--benchmark-compare-fail=$(BENCH_THRESHOLD) $(BENCHFLAGS); \
+	status=$$?; \
+	new=`ls $$dir/*_compare.json | tail -n 1`; \
+	$(PYTHON) -m pytest_benchmark compare --between=min,median --group-by=group --name=short --sort=name $$base $$new; \
+	exit $$status
+
+# Refresh the timings in doc/performance.txt, for lxml and for xml.etree.ElementTree.
+# This runs every benchmark plus the tree setup times and rewrites the doc file in place.
+# The timings go to .benchmarks/doc/ and not into the saved runs of 'bench-compare'.
+bench-docs: inplace
+	mkdir -p .benchmarks/doc
+	$(BENCH_PYTEST) --setup-times --benchmark-json=.benchmarks/doc/lxml.json $(BENCHFLAGS)
+	$(BENCH_PYTEST) --setup-times --lib=et --benchmark-json=.benchmarks/doc/et.json $(BENCHFLAGS)
+	$(PYTHON) doc/update_performance_results.py .benchmarks/doc/lxml.json .benchmarks/doc/et.json
 
 ftest_build: build
 	$(PYTHON) test.py -f $(TESTFLAGS) $(TESTOPTS)

@@ -7,6 +7,7 @@ import io
 import subprocess
 import tempfile
 import unittest
+import urllib.error
 from email.message import Message
 from pathlib import Path
 from unittest.mock import patch
@@ -77,6 +78,62 @@ class SourceLibrariesTest(unittest.TestCase):
             'https://download.gnome.org/sources/libxml2/2.14/libxml2-2.14.6.tar.xz',
         ])
         self.assertEqual(archive.read_bytes(), b'downloaded archive')
+
+    def serve_libiconv_only_from_mirror(self):
+        """Fail all downloads from ftp.gnu.org, as when it cannot be reached."""
+        downloads = []
+
+        def retrieve(url, destination):
+            downloads.append(url)
+            if url.startswith('https://ftp.gnu.org/'):
+                raise urllib.error.URLError(OSError(101, 'Network is unreachable'))
+            Path(destination).write_bytes(b'downloaded archive')
+
+        patch('buildlibxml.urlretrieve', side_effect=retrieve).start()
+        patch('buildlibxml.time.sleep').start()
+        return downloads
+
+    @unittest.skipUnless(hasattr(hashlib, 'file_digest'),
+                         'archive checksums are only verified in Python 3.11+')
+    def test_downloads_libiconv_from_a_gnu_mirror_if_ftp_gnu_org_fails(self):
+        self.add_checksum('libiconv-1.19.tar.gz', b'downloaded archive')
+        downloads = self.serve_libiconv_only_from_mirror()
+        archive = buildlibxml.download_libiconv(str(self.libs), '1.19')
+        self.assertEqual(archive, self.libs / 'libiconv-1.19.tar.gz')
+        self.assertEqual(archive.read_bytes(), b'downloaded archive')
+        self.assertEqual(downloads, [
+            'https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.tar.gz',
+        ] * 4 + [
+            'https://ftpmirror.gnu.org/libiconv/libiconv-1.19.tar.gz',
+        ])
+
+    @unittest.skipUnless(hasattr(hashlib, 'file_digest'),
+                         'archive checksums are only verified in Python 3.11+')
+    def test_downloads_zlib_from_github_if_zlib_net_serves_something_else(self):
+        self.add_checksum('zlib-1.4.tar.gz', b'downloaded archive')
+        downloads = []
+
+        def retrieve(url, destination):
+            downloads.append(url)
+            if url.startswith('https://zlib.net/'):
+                Path(destination).write_bytes(b'<!DOCTYPE html>')
+            else:
+                Path(destination).write_bytes(b'downloaded archive')
+
+        patch('buildlibxml.urlretrieve', side_effect=retrieve).start()
+        archive = buildlibxml.download_zlib(str(self.libs), '1.4')
+        self.assertEqual(archive.read_bytes(), b'downloaded archive')
+        self.assertEqual(downloads, ['https://zlib.net/zlib-1.4.tar.gz'] * 4 + [
+            'https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz',
+        ])
+
+    def test_does_not_use_mirrors_for_archives_without_known_checksum(self):
+        downloads = self.serve_libiconv_only_from_mirror()
+        with self.assertRaises(RuntimeError):
+            buildlibxml.download_libiconv(str(self.libs), '1.19')
+        self.assertEqual(downloads, [
+            'https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.tar.gz',
+        ] * 4)
 
 
 class VcpkgInstallTest(unittest.TestCase):
