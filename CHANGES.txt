@@ -41,7 +41,20 @@ Bugs fixed
   It now works correctly in PyPy 3.11 and 3.12.
   Patches by Matti Picus.
 
+* LP#583249: XSLT with ``xsl:strip-space`` could crash when it transformed an element other
+  than the root element.  libxslt removes the stripped whitespace from the input tree, and the
+  element kept references to the removed text nodes.
+  Patch by Pierre-Yves Le Borgne.
+
+* LP#2175569: Tag and attribute names that an XSLT transformation with parameters created
+  at runtime could point to freed memory in the result tree since lxml 7.0.
+  Patch by Pierre-Yves Le Borgne.
+
 * LP#2164984: Returning non-element types from a parser target in ``XMLDTDID()`` could crash.
+
+* LP#2175570: ``Element.xpath()`` and ``XPathEvaluator(element)`` deadlocked since lxml 7.0
+  when a global extension function (``FunctionNamespace``) modified the tree.
+  Patch by Pierre-Yves Le Borgne.
 
 * LP#2011542: A processing instruction after the root element crashed ``lxml.sax.ElementTreeContentHandler``
   with ``IndexError``.  It is now kept as following sibling.
@@ -83,6 +96,11 @@ Bugs fixed
 
 * Pull parsers with a parser target failed on comments and processing instructions
   when collecting ``comment`` or ``pi`` events since lxml 6.2.0.
+  Patch by Pierre-Yves Le Borgne.
+
+* GH#601: XSLT transformations with ``regexp=False`` could run with only a read lock on their input
+  document, although libxslt modifies it, e.g. for ``xsl:strip-space``.  Concurrent readers
+  in other threads could see inconsistent trees or crash.
   Patch by Pierre-Yves Le Borgne.
 
 * LP#2175573: Reading the ``message`` or ``filename`` of a shared error log entry from several
