@@ -17,36 +17,58 @@ Features added
 * GH#553: Deallocating temporarily used element proxy objects is faster in many tree traversal scenarios.
   Patches by Pierre-Louis Peeters.
 
+* GH#544: ``.drop_tag()`` and ``.drop_tree()`` moved from ``lxml.html`` into ``lxml.etree.Element``
+  and were rewritten for speed.
+  Patches by Pierre-Louis Peeters.
+
 * GH#542, GH#552: soupparser is faster for large input trees.
   It is also compiled now which improves the overall conversion performance.
   Patches by Pierre-Louis Peeters.
+
+* GH#586: ``iterlinks()`` in ``lxml.html`` avoids overhead when matching link attributes.
+  Patch by Patrick Hintermayer.
 
 * GH#551: ``rewrite_links()`` in ``lxml.html`` avoids quadratic runtime when replacing
   many links in the same style text.
   Patches by Pierre-Louis Peeters.
 
+* LP#2175646: ``iterwalk()`` and ``itertext()`` avoid quadratic list processing for
+  deeply nested trees and long sequences of comments / PIs.
+  Patch by Pierre-Yves Le Borgne.
+
+* GH#584: The element factory in both ``lxml.builder`` and ``lxml.objectify`` avoid
+  quadratic text building on sequences of text content.
+  Patch by Pierre-Yves Le Borgne.
+
+* GH#567: The ``ElementTreeContentHandler`` in ``lxml.sax`` avoids quadratic text building.
+  Patch by Patrick Hintermayer.
+
 * formfill is slightly faster.
 
+* LP#2175797: In free-threaded Python, modifying a document while other threads read it
+  is much faster.  Each hand-off of the document lock between readers and writers waited
+  for the whole spinning phase of CPython's mutex (CPython issue gh-162421).
+  Patch by Pierre-Yves Le Borgne.
+
 * ``CDATA`` objects gained a string representation.
+
+* GH#633: The benchmark suite now uses ``pytest-benchmark``.
+  Patches by Pierre-Louis Peeters.
 
 Bugs fixed
 ----------
 
-* GH#546: Usage in PyPy crashed since lxml 7.0.
+* GH#546: Usage in PyPy crashed since lxml 7.0a1.
   It now works correctly in PyPy 3.11 and 3.12.
   Patches by Matti Picus.
 
-* LP#2164984: Returning non-element types from a parser target in ``XMLDTDID()`` could crash.
+* LP#583249: XSLT with ``xsl:strip-space`` could crash when it transformed an element other
+  than the root element.  libxslt removes the stripped whitespace from the input tree, and the
+  element kept references to the removed text nodes.
+  Patch by Pierre-Yves Le Borgne.
 
-* LP#2011542: A processing instruction after the root element crashed ``lxml.sax.ElementTreeContentHandler``
-  with ``IndexError``.  It is now kept as following sibling.
-  Patch by cherith.
-
-* GH#565: The ElementPath rewrite in 7.0a1 mishandled indices in paths.
-  Patch by Patrick Hintermayer.
-
-* LP#2175571: Moving elements to another document could deadlock since lxml 7.0
-  when another thread released its last references to elements in the moved subtree.
+* LP#2175569: Tag and attribute names that an XSLT transformation with parameters created
+  at runtime could point to freed memory in the result tree since lxml 7.0a1.
   Patch by Pierre-Yves Le Borgne.
 
 * GH#594, LP#2175572: Parsing in one thread while another thread created elements with the same
@@ -59,9 +81,32 @@ Bugs fixed
   the target's document lock too early or deadlock with other threads since lxml 7.0.
   Patch by Pierre-Yves Le Borgne.
 
-* GH#545: ``lxml.html.fill_form()`` now selects the matching ``<option>`` of a single-valued ``<select>``
-  instead of setting a ``value`` attribute on the ``<select>`` element.
-  Patch by Alex Castillo Gonzalez.
+* LP#2164984: Returning non-element types from a parser target in ``XMLDTDID()`` could crash.
+
+* LP#2175575: In free-threaded Python, the ID dictionaries of ``parseid()`` and ``XMLDTDID()``
+  read the ID table of the document without its lock, which could crash while other threads
+  changed IDs.  Their first concurrent ``keys()``, ``items()`` or ``len()`` calls, and the first
+  concurrent calls of ``XMLID()``, could also crash.
+  Patch by Pierre-Yves Le Borgne.
+
+* LP#2175570: ``Element.xpath()`` and ``XPathEvaluator(element)`` deadlocked since lxml 7.0a1
+  when a global extension function (``FunctionNamespace``) modified the tree.
+  Patch by Pierre-Yves Le Borgne.
+
+* LP#2175571: Moving elements to another document could deadlock since lxml 7.0a1
+  when another thread released its last references to elements in the moved subtree.
+  Patch by Pierre-Yves Le Borgne.
+
+* LP#2011542: A processing instruction after the root element crashed ``lxml.sax.ElementTreeContentHandler``
+  with ``IndexError``.  It is now kept as following sibling.
+  Patch by cherith.
+
+* GH#565, GH#565: Several problems introduced by the ElementPath rewrite in 7.0a1 were fixed.
+  Patch by Patrick Hintermayer.
+
+* GH#642: Parsing with a parser target that has a ``doctype()`` method ignored the internal DTD subset,
+  so that entities declared in it were undefined and libxml2 2.14 rejected the entity declarations.
+  Patch by Marco Heite.
 
 * GH#638: The soupparser resolved character references again although BeautifulSoup
   had already resolved them.  Text and attribute values that contained an escaped reference
@@ -75,40 +120,43 @@ Bugs fixed
   libxml2 2.14 and later.
   Patch by Pierre-Yves Le Borgne.
 
+* GH#541: Tag and attribute names passed into ``xmlfile.element()`` and ``htmlfile.element()``
+  were not validated and could inject arbitrary markup into the output.
+  Patches by Nayana-Naik73.
+
 * LP#2165904: Content of PIs and comments set through their ``.text`` property was not validated.
 
-* Pull parsers with a parser target failed on comments and processing instructions
-  when collecting ``comment`` or ``pi`` events since lxml 6.2.0.
+* GH#601: XSLT transformations with ``regexp=False`` could run with only a read lock on their input
+  document, although libxslt modifies it, e.g. for ``xsl:strip-space``.  Concurrent readers
+  in other threads could see inconsistent trees or crash.
+  Patch by Pierre-Yves Le Borgne.
+
+* LP#2175573: Reading the ``message`` or ``filename`` of a shared error log entry from several
+  threads at the same time could crash in free-threaded Python.  With file system encodings
+  that Python decodes in Python code, such as KOI8-R, the ``filename`` could also come out
+  garbled with the GIL.
   Patch by Pierre-Yves Le Borgne.
 
 * A few out-of-memory cases now raise ``MemoryError`` with libxml2 2.13+.
+
+* GH#545: ``lxml.html.fill_form()`` now selects the matching ``<option>`` of a single-valued ``<select>``
+  instead of setting a ``value`` attribute on the ``<select>`` element.
+  Patch by Alex Castillo Gonzalez.
 
 * GH#535: ``element.classes.toggle()`` in ``lxml.html`` did not remove all occurrences
   if class names were duplicated.
   Patch by Huanyi Xie.
 
-* Tag and attribute names passed into ``xmlfile.element()`` and ``htmlfile.element()``
-  were not validated and could inject arbitrary markup into the output.
+* GH#622: ``lxml.html.make_links_absolute()`` could ignore the ``resolve_base_href`` and ``handle_failures`` options.
+  Patch by Tugay Abdullazade.
+
+* GH#623: ``lxml.html.fragment_fromstring()`` lost the ``base_url`` when creating a new parent tag.
+  Patch by Tugay Abdullazade.
 
 * GH#557: Attribute names set on HTML elements (``.set()``, ``.attrib`` and the ``attrib`` argument of
   ``Element()``/``SubElement()``) were not validated and could inject arbitrary markup into the
   serialised output.  HTML attribute names containing ``=`` are also rejected now, here and in ``htmlfile``.
   Patch by Anaya Williams.
-
-* GHSA-59qx-3jjv-x996: The fix in lxml 6.2.0 did not work with libxml2 < 2.13, which parses entities
-  in a separate parser context.  ``iterparse()`` and ``XMLPullParser`` could still crash with it
-  on entities that fail to parse, but also on comments and PIs in entities and on entities
-  that are referenced more than once.
-  Patch by Pierre-Yves Le Borgne.
-
-* GHSA-59qx-3jjv-x996: The fix in lxml 6.2.0 did not cover parsers with ``resolve_entities=False``.
-  libxml2 also parses the internal entities that it does not substitute, and ``iterparse()`` and
-  ``XMLPullParser`` could still crash on such entities that fail to parse.
-  Patch by Pierre-Yves Le Borgne.
-
-* GHSA-59qx-3jjv-x996: An ``XMLPullParser`` that was fed again after a parse error reported
-  left-over events of the failed document, which could refer to elements that were already freed.
-  Patch by Pierre-Yves Le Borgne.
 
 * LP#2115529, GH#615: In PyPy, lxml did not release the GIL around calls into libxml2 and libxslt
   and did not lock parsers and XPath evaluators that are shared between threads.
@@ -117,14 +165,13 @@ Bugs fixed
   while it runs Python code.
   Patch by Pierre-Yves Le Borgne.
 
-* GH#554, GH#610, GH#612, GH#625: Some test portability issues were resolved.
+* GH#652: Some C compiler warnings about undefined behaviour were resolved.
+  Patch by Mike Kruskal.
+
+* GH#554, GH#610, GH#612, GH#625, LP#1710409: Some test portability issues were resolved.
   Patches by Pierre-Louis Peeters and Pierre-Yves Le Borgne.
 
-* LP#2175575: In free-threaded Python, the ID dictionaries of ``parseid()`` and ``XMLDTDID()``
-  read the ID table of the document without its lock, which could crash while other threads
-  changed IDs.  Their first concurrent ``keys()``, ``items()`` or ``len()`` calls, and the first
-  concurrent calls of ``XMLID()``, could also crash.
-  Patch by Pierre-Yves Le Borgne.
+* Includes all bug fixes as of lxml 6.2.1.
 
 Other changes
 -------------
@@ -138,7 +185,7 @@ Other changes
   set or removed in the tree before serialising instead.
   Patch by Nayana-Naik73.
 
-* GH#539: The Build on Windows now uses vcpkg.
+* GH#539: The build on Windows now uses vcpkg.
   Patch by Kagami Sascha Rosylight.
 
 * Binary wheels use the latest libxml2 2.15.4, libxslt 1.1.45, libiconv 1.19 and zlib 1.4, also on Windows.
@@ -153,6 +200,9 @@ Other changes
   Patch by Pierre-Yves Le Borgne.
 
 * GH#615: The ``--without-threading`` build option was removed.
+  Patch by Pierre-Yves Le Borgne.
+
+* GH#647: Failures to download the library dependencies during the build are now retried from mirrors.
   Patch by Pierre-Yves Le Borgne.
 
 
