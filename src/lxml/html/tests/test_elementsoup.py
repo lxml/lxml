@@ -164,14 +164,20 @@ assert depth == 50_000, depth
             self.assertEqual(tostring(tree), html)
 
         def test_comment_end(self):
-            # BeautifulSoup ends a comment only at "-->", HTML parsers also end it
-            # at "--!>" and read "<!-->" and "<!--->" as empty comments.
+            # BeautifulSoup's HTML parser ends a comment only at "-->", while HTML
+            # parsers also end it at "--!>" and read "<!-->" and "<!--->" as empty
+            # comments.  Text beyond the end of the comment is not comment content,
+            # so it must be kept, but it must not come back out as markup.
             for html in ('<div><!--c--!><img src=x onerror=alert(1)>--></div>',
                          '<div><!-->c<img src=x onerror=alert(1)>--></div>',
                          '<div><!--->c<img src=x onerror=alert(1)>--></div>'):
                 tree = self.soupparser.fromstring(html)
-                reparsed = lxml.html.fromstring(tostring(tree))
-                self.assertEqual([], list(reparsed.iter('img')), html)
+                output = tostring(tree)
+                self.assertIn(b'alert(1)', output, html)
+                # Serialising and parsing again must not create new elements.
+                reparsed = lxml.html.fromstring(output)
+                self.assertEqual(len(tree.findall('.//img')),
+                                 len(reparsed.findall('.//img')), html)
 
         def test_comment_pi(self):
             html = '''<!-- comment -->

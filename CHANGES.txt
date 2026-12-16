@@ -87,9 +87,10 @@ Bugs fixed
   Patches by Nayana-Naik73.
 
 * The soupparser kept comment text that leaves the comment again when it is written back
-  out.  BeautifulSoup ends a comment only at ``-->``, while HTML parsers also end it at
-  ``--!>`` and read ``<!-->`` and ``<!--->`` as empty comments, so the rest of the text
-  became markup in the serialised output.
+  out.  BeautifulSoup's HTML parser ends a comment only at ``-->``, while HTML parsers
+  also end it at ``--!>`` and read ``<!-->`` and ``<!--->`` as empty comments, so the
+  rest of the text became markup in the serialised output.  It is now kept as text
+  after the comment instead.
   Patch by Anaya Williams.
 
 * Parsing from a file path in the soupparser did not close the file it opened.
