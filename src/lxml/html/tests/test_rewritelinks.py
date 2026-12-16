@@ -73,15 +73,13 @@ class TestRewriteLinks(unittest.TestCase):
         self.assertEqual(doc.find('.//style').text, '')
         self.assertNotIn('style', doc.find('.//div').attrib)
 
-import lxml.html
-
 
 class IterlinksComplexityTest(unittest.TestCase):
     # These inputs took minutes to process with the previous, quadratic regular expressions.
     n = 100000
 
-    def assertFast(self, html):
-        doc = lxml.html.fromstring(html)
+    def assertFast(self, html_input):
+        doc = html.fromstring(html_input)
         t = time.perf_counter()
         links = list(doc.iterlinks())
         self.assertLess(time.perf_counter() - t, 10)
