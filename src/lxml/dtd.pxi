@@ -399,24 +399,38 @@ cdef class DTD(_Validator):
 
 cdef extern from *:
     """
-    /* libxml2 2.13+ links ID attributes to their entry in the ID table of the document. */
+    /* libxml2 2.13+ links ID attributes to their entry in the ID table of the document.
+       libxml2 marks both pointers as deprecated, but has no functions to read or set them. */
+    #if defined(__GNUC__)
+    #pragma GCC diagnostic push
+    #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    #endif
+    static CYTHON_INLINE xmlAttr* __lxml_get_id_attr(xmlID *c_id) {
+        return c_id->attr;
+    }
+    static CYTHON_INLINE void __lxml_set_attr_id(xmlAttr *c_attr, xmlID *c_id) {
     #if LIBXML_VERSION >= 21300
-    #define __lxml_set_attr_id(c_attr, c_id)  ((c_attr)->id = (c_id))
+        c_attr->id = c_id;
     #else
-    #define __lxml_set_attr_id(c_attr, c_id)  ((void) (c_id))
+        (void) c_attr; (void) c_id;
+    #endif
+    }
+    #if defined(__GNUC__)
+    #pragma GCC diagnostic pop
     #endif
     """
+    xmlAttr* _getIdAttribute "__lxml_get_id_attr" (tree.xmlID* c_id) noexcept nogil
     void _setAttrIdEntry "__lxml_set_attr_id" (xmlAttr* c_attr, tree.xmlID* c_id) noexcept nogil
 
 
 cdef void _unlinkIdAttribute(void* c_id, void* data, const_xmlChar* name) noexcept nogil:
-    cdef xmlAttr* c_attr = (<tree.xmlID*> c_id).attr
+    cdef xmlAttr* c_attr = _getIdAttribute(<tree.xmlID*> c_id)
     if c_attr is not NULL:
         _setAttrIdEntry(c_attr, NULL)
 
 
 cdef void _relinkIdAttribute(void* c_id, void* data, const_xmlChar* name) noexcept nogil:
-    cdef xmlAttr* c_attr = (<tree.xmlID*> c_id).attr
+    cdef xmlAttr* c_attr = _getIdAttribute(<tree.xmlID*> c_id)
     if c_attr is not NULL:
         c_attr.atype = tree.XML_ATTRIBUTE_ID
         _setAttrIdEntry(c_attr, <tree.xmlID*> c_id)
