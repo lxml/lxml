@@ -135,6 +135,11 @@ Bugs fixed
 
 * A few out-of-memory cases now raise ``MemoryError`` with libxml2 2.13+.
 
+* LP#1570388: With libxml2 2.13 and later, ``ElementTree.write()``, ``xmlfile()`` and the
+  ``write_output()`` method of XSLT results did not report errors when writing out the data
+  that was still buffered at the end, e.g. when the disk was full.
+  Patch by Pierre-Yves Le Borgne.
+
 * GH#545: ``lxml.html.fill_form()`` now selects the matching ``<option>`` of a single-valued ``<select>``
   instead of setting a ``value`` attribute on the ``<select>`` element.
   Patch by Alex Castillo Gonzalez.
