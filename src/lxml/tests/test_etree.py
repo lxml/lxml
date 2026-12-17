@@ -3695,6 +3695,66 @@ class ETreeOnlyTestCase(HelperTestCase):
             self.etree.tostring(box))
         self.assertEqual(b'<r xmlns:p="urn:p"/>', self.etree.tostring(root))
 
+    def test_namespaces_move_prefix_redefined_by_element(self):
+        # LP#1424232: the new parent declares the namespace of the element under a
+        # prefix (here the default namespace) that the element maps to another namespace.
+        root = self.etree.fromstring('<a xmlns="urn:x"/>')
+        child = self.etree.fromstring('<p:c xmlns="urn:y" xmlns:p="urn:x"><d/></p:c>')
+        root.append(child)
+        self.assertEqual(['{urn:x}a', '{urn:x}c', '{urn:y}d'], [el.tag for el in root.iter()])
+        self.assertEqual(
+            b'<a xmlns="urn:x"><p:c xmlns="urn:y" xmlns:p="urn:x"><d/></p:c></a>',
+            self.etree.tostring(root))
+
+    def test_namespaces_move_prefix_redefined_by_descendant(self):
+        root = self.etree.fromstring('<a xmlns="urn:x"/>')
+        child = self.etree.fromstring('<p:c xmlns:p="urn:x"><g xmlns="urn:y"><p:d/></g></p:c>')
+        root.append(child)
+        self.assertEqual(['{urn:x}a', '{urn:x}c', '{urn:y}g', '{urn:x}d'], [el.tag for el in root.iter()])
+        self.assertEqual(
+            b'<a xmlns="urn:x"><p:c xmlns:p="urn:x"><g xmlns="urn:y"><p:d/></g></p:c></a>',
+            self.etree.tostring(root))
+
+    def test_namespaces_move_outer_declaration_prefix_redefined_by_descendant(self):
+        source = self.etree.fromstring('<r xmlns:p="urn:x"><p:c><g xmlns="urn:y"><p:d/></g></p:c></r>')
+        root = self.etree.fromstring('<a xmlns="urn:x"/>')
+        root.append(source[0])
+        self.assertEqual(['{urn:x}a', '{urn:x}c', '{urn:y}g', '{urn:x}d'], [el.tag for el in root.iter()])
+        self.assertEqual(
+            b'<a xmlns="urn:x"><p:c xmlns:p="urn:x"><g xmlns="urn:y"><p:d/></g></p:c></a>',
+            self.etree.tostring(root))
+
+    def test_namespaces_move_inner_declaration_prefix_redefined_by_descendant(self):
+        root = self.etree.fromstring('<a xmlns="urn:x"/>')
+        child = self.etree.fromstring(
+            '<o:c xmlns:o="urn:o"><p:e xmlns:p="urn:x"><g xmlns="urn:y"><p:d/></g></p:e></o:c>')
+        root.append(child)
+        self.assertEqual(['{urn:x}a', '{urn:o}c', '{urn:x}e', '{urn:y}g', '{urn:x}d'],
+                         [el.tag for el in root.iter()])
+        self.assertEqual(
+            b'<a xmlns="urn:x"><o:c xmlns:o="urn:o"><p:e xmlns:p="urn:x"><g xmlns="urn:y"><p:d/></g></p:e></o:c></a>',
+            self.etree.tostring(root))
+
+    def test_namespaces_move_attribute_prefix_redefined_by_element(self):
+        root = self.etree.fromstring('<a xmlns:q="urn:x"/>')
+        child = self.etree.fromstring('<c xmlns:p="urn:x" xmlns:q="urn:y" p:x="1" q:y="2"/>')
+        root.append(child)
+        self.assertEqual({'{urn:x}x': '1', '{urn:y}y': '2'}, dict(child.attrib))
+        self.assertEqual(
+            b'<a xmlns:q="urn:x"><c xmlns:p="urn:x" xmlns:q="urn:y" p:x="1" q:y="2"/></a>',
+            self.etree.tostring(root))
+
+    def test_namespaces_move_attribute_inner_declaration_prefix_redefined_above(self):
+        # The parent declares the namespace of q:z only as default namespace, so the attribute
+        # needs a prefixed declaration on the moved element, where the q of f does not apply.
+        root = self.etree.fromstring('<a xmlns="urn:x"/>')
+        child = self.etree.fromstring(
+            '<o:s xmlns:o="urn:o"><o:f xmlns:q="urn:y"><o:e xmlns:q="urn:x" q:z="1"/></o:f></o:s>')
+        root.append(child)
+        self.assertEqual({'{urn:x}z': '1'}, dict(child[0][0].attrib))
+        reparsed = self.etree.fromstring(self.etree.tostring(root))
+        self.assertEqual({'{urn:x}z': '1'}, dict(reparsed[0][0][0].attrib))
+
     def test_namespace_cleanup(self):
         xml = (
             b'<foo xmlns="F" xmlns:x="x">'

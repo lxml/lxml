@@ -374,6 +374,10 @@ cdef int _stripRedundantNamespaceDeclarations(xmlNode* c_element, _nscache* c_ns
     while c_nsdef[0] is not NULL:
         c_ns = tree.xmlSearchNsByHref(
             c_element.doc, c_element.parent, c_nsdef[0].href)
+        if (c_ns is not NULL and not _isSameXmlStr(c_ns.prefix, c_nsdef[0].prefix) and
+                _isPrefixRedefinedInSubtree(c_element, c_ns.prefix, c_ns.href)):
+            # the subtree hides the parent's declaration => keep the own one (LP#1424232)
+            c_ns = NULL
         if c_ns is NULL:
             # new namespace href => keep and cache the ns declaration
             _appendToNsCache(c_ns_cache, c_nsdef[0], c_nsdef[0])
@@ -387,6 +391,39 @@ cdef int _stripRedundantNamespaceDeclarations(xmlNode* c_element, _nscache* c_ns
             c_del_ns_list[0] = c_nsdef[0]
             c_nsdef[0] = c_ns_next
     return 0
+
+
+cdef inline bint _isSameXmlStr(const_xmlChar* c_str1, const_xmlChar* c_str2) noexcept:
+    """String equality for namespace prefixes and URIs, which may be NULL."""
+    if c_str1 is NULL or c_str2 is NULL:
+        return c_str1 is c_str2
+    return tree.xmlStrEqual(c_str1, c_str2)
+
+
+cdef inline bint _isNsInList(xmlNs* c_ns, xmlNs* c_ns_list) noexcept:
+    while c_ns_list is not NULL:
+        if c_ns_list is c_ns:
+            return True
+        c_ns_list = c_ns_list.next
+    return False
+
+
+cdef bint _isPrefixRedefinedInSubtree(xmlNode* c_root, const_xmlChar* c_prefix,
+                                      const_xmlChar* c_href) noexcept:
+    """Whether c_root or an element below it declares the prefix (NULL for the
+    default namespace) for another namespace than c_href.  Such a declaration hides
+    a declaration of c_href with that prefix from above (LP#1424232).
+    """
+    cdef xmlNode* c_node = c_root
+    cdef xmlNs* c_nsdef
+    tree.BEGIN_FOR_EACH_ELEMENT_FROM(c_root, c_node, 1)
+    c_nsdef = c_node.nsDef
+    while c_nsdef is not NULL:
+        if _isSameXmlStr(c_nsdef.prefix, c_prefix) and not _isSameXmlStr(c_nsdef.href, c_href):
+            return True
+        c_nsdef = c_nsdef.next
+    tree.END_FOR_EACH_ELEMENT_FROM(c_node)
+    return False
 
 
 cdef void _cleanUpFromNamespaceAdaptation(xmlNode* c_start_node,
@@ -598,6 +635,12 @@ cdef int _fixCNs(_Document doc, xmlNode* c_start_node, xmlNode* c_node,
                 c_start_node, c_node.ns.href, c_node.ns.prefix,
                 c_node.type == tree.XML_ATTRIBUTE_NODE)
             c_old_ns = c_node.ns
+            # The subtree may hide the new declaration (LP#1424232).  With the same prefix, it can
+            # only do that if the old declaration was one of the subtree's, which we removed.
+            if ((not _isSameXmlStr(c_ns.prefix, c_old_ns.prefix) or
+                    _isNsInList(c_old_ns, c_del_ns_list)) and
+                    _isPrefixRedefinedInSubtree(c_start_node, c_ns.prefix, c_ns.href)):
+                c_ns = _declareNsInSubtree(doc, c_start_node, c_old_ns)
             c_node.ns = c_ns
             # Map the original declaration (not the new one) so that the
             # following nodes that use it find the replacement in the cache.
@@ -606,6 +649,23 @@ cdef int _fixCNs(_Document doc, xmlNode* c_start_node, xmlNode* c_node,
             _cleanUpFromNamespaceAdaptation(c_start_node, c_ns_cache, c_del_ns_list)
             raise
     return 0
+
+
+cdef xmlNs* _declareNsInSubtree(_Document doc, xmlNode* c_start_node, xmlNs* c_old_ns) except NULL:
+    """Declare the namespace of c_old_ns on c_start_node, with the prefix of c_old_ns if it is
+    free there and no element in the subtree maps it to another namespace, else with a new prefix.
+    """
+    cdef xmlNs* c_ns
+    cdef const_xmlChar* c_prefix = c_old_ns.prefix
+    while (c_prefix is NULL or
+           tree.xmlSearchNs(doc._c_doc, c_start_node, c_prefix) is not NULL or
+           _isPrefixRedefinedInSubtree(c_start_node, c_prefix, c_old_ns.href)):
+        prefix = doc.buildNewPrefix()
+        c_prefix = _xcstr(prefix)
+    c_ns = tree.xmlNewNs(c_start_node, c_old_ns.href, c_prefix)
+    if c_ns is NULL:
+        raise MemoryError()
+    return c_ns
 
 
 cdef list fixElementDocument(xmlNode* c_element, _Document doc,
