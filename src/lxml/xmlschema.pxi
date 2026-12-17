@@ -54,6 +54,25 @@ cdef void _freeIdRefList(void* c_ref_list, const_xmlChar* name) noexcept nogil:
     tree.xmlListDelete(<tree.xmlList*> c_ref_list)
 
 
+cdef extern from *:
+    """
+    /* libxml2 marks the IDREF table of documents as deprecated, but has no functions for it. */
+    #if defined(__GNUC__)
+    #pragma GCC diagnostic push
+    #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    #endif
+    static CYTHON_INLINE void* __lxml_swap_doc_refs(xmlDoc *c_doc, void *c_refs) {
+        void *c_old_refs = c_doc->refs;
+        c_doc->refs = c_refs;
+        return c_old_refs;
+    }
+    #if defined(__GNUC__)
+    #pragma GCC diagnostic pop
+    #endif
+    """
+    void* _swapDocRefs "__lxml_swap_doc_refs" (xmlDoc* c_doc, void* c_refs) noexcept nogil
+
+
 cdef tree.xmlHashTable* _replaceIdRefTable(xmlDoc* c_doc, tree.xmlHashTable* c_refs) noexcept nogil:
     """Replace the IDREF table of the document and return the previous one.
 
@@ -61,9 +80,7 @@ cdef tree.xmlHashTable* _replaceIdRefTable(xmlDoc* c_doc, tree.xmlHashTable* c_r
     validation and never removes them.  Only a RelaxNG or DTD validation reads the table, at
     its end, so let validations start with an empty table and discard it afterwards.
     """
-    cdef tree.xmlHashTable* c_old_refs = c_doc.refs
-    c_doc.refs = c_refs
-    return c_old_refs
+    return <tree.xmlHashTable*> _swapDocRefs(c_doc, c_refs)
 
 
 cdef void _freeIdRefTable(tree.xmlHashTable* c_refs) noexcept nogil:
