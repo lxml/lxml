@@ -129,6 +129,15 @@ cdef xmlDoc* _plainFakeRootDoc(_Document base_doc, xmlNode* c_node,
     c_doc.children = c_new_root
     return c_doc
 
+cdef void _adoptFakeRootChildList(xmlDoc* c_doc) noexcept:
+    # Let the original element of a fake root document take over the current child list of
+    # the fake root, e.g. after libxslt removed whitespace from it.  The children keep the
+    # fake root as their parent until _destroyFakeDoc().
+    cdef xmlNode* c_root = tree.xmlDocGetRootElement(c_doc)
+    cdef xmlNode* c_node = <xmlNode*>c_doc._private
+    c_node.children = c_root.children
+    c_node.last = c_root.last
+
 cdef void _destroyFakeDoc(xmlDoc* c_base_doc, xmlDoc* c_doc) noexcept:
     # delete a temporary document
     cdef xmlNode* c_child

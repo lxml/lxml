@@ -53,10 +53,13 @@ cdef extern from "libxslt/xsltInternals.h" nogil:
     cdef xsltStylesheet* xsltParseStylesheetDoc(xmlDoc* doc)
     cdef int xsltParseStylesheetUser(xsltStylesheet* style, xmlDoc* doc)
     cdef void xsltFreeStylesheet(xsltStylesheet* sheet)
+    cdef int xsltIsBlank(xmlChar* str)
 
 cdef extern from "libxslt/imports.h" nogil:
     # actually defined in "etree_defs.h"
     cdef void LXML_GET_XSLT_ENCODING(const_xmlChar* result_var, xsltStylesheet* style)
+    cdef int xsltNeedElemSpaceHandling(xsltTransformContext* ctxt)
+    cdef int xsltFindElemSpaceHandling(xsltTransformContext* ctxt, xmlNode* node)
 
 cdef extern from "libxslt/extensions.h" nogil:
     ctypedef void (*xsltTransformFunction)(xsltTransformContext* ctxt,

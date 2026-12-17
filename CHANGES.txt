@@ -64,7 +64,8 @@ Bugs fixed
 
 * LP#583249: XSLT with ``xsl:strip-space`` could crash when it transformed an element other
   than the root element.  libxslt removes the stripped whitespace from the input tree, and the
-  element kept references to the removed text nodes.
+  element kept references to the removed text nodes, also for extension functions that used
+  the element during the transformation.
   Patch by Pierre-Yves Le Borgne.
 
 * LP#2175569: Tag and attribute names that an XSLT transformation with parameters created
