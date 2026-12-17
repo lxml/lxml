@@ -327,6 +327,40 @@ cdef extern from *:
     cdef void xmlCtxtSetResourceLoader(xmlParserCtxt *c_ctxt, xmlResourceLoader c_loader, void* context)
 
 
+cdef extern from * nogil:
+    """
+    /* Calls the entity loader so that it does not access the network, like the parser option
+     * XML_PARSE_NONET does for the loader of a parser context. */
+    static CYTHON_INLINE xmlParserInputPtr __lx_xmlLoadWithoutNetwork(
+            xmlExternalEntityLoader loader, const char *url, const char *id, xmlParserCtxtPtr ctxt) {
+        int options;
+        xmlParserInputPtr input;
+        if (ctxt == NULL) {
+    #if LIBXML_VERSION < 21400
+            return xmlNoNetExternalEntityLoader(url, id, ctxt);
+    #else
+            /* No network support in libxml2 2.15+, and only on request in 2.14. */
+            return loader(url, id, ctxt);
+    #endif
+        }
+    #if LIBXML_VERSION < 21400
+        options = ctxt->options;
+        ctxt->options |= XML_PARSE_NONET;
+        input = loader(url, id, ctxt);
+        ctxt->options = options;
+    #else
+        options = xmlCtxtGetOptions(ctxt);
+        xmlCtxtSetOptions(ctxt, options | XML_PARSE_NONET);
+        input = loader(url, id, ctxt);
+        xmlCtxtSetOptions(ctxt, options);
+    #endif
+        return input;
+    }
+    """
+    xmlParserInput* _xmlLoadWithoutNetwork "__lx_xmlLoadWithoutNetwork" (
+        xmlExternalEntityLoader loader, const_char* url, const_char* id, xmlParserCtxt* ctxt)
+
+
 cdef extern from "libxml/parserInternals.h" nogil:
     """
     #if LIBXML_VERSION < 21400

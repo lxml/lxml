@@ -638,6 +638,7 @@ cdef xmlerror.xmlParserErrors _local_resource_loader_internal(
     cdef _ResolverContext context
     cdef xmlparser.xmlParserInput* c_input = NULL
     cdef _InputDocument doc_ref
+    cdef bint no_network = False
 
     # If there is no _ParserContext associated with the xmlParserCtxt passed,
     # see if the thread state object has an implied context.
@@ -669,9 +670,19 @@ cdef xmlerror.xmlParserErrors _local_resource_loader_internal(
             return xmlerror.XML_ERR_OK
 
     if c_input is NULL and __DEFAULT_ENTITY_LOADER is not NULL:
+        # For an implied lxml parser, libxml2 loads the resource with a parser context of its
+        # own (e.g. an import of an XML schema), which does not know if the lxml parser allows
+        # network access.
+        no_network = (
+            (c_context is NULL or c_context._private is NULL) and
+            context is not None and (<_ParserContext> context)._no_network)
         with nogil:
             # free the GIL as we might do serious I/O here (e.g. HTTP)
-            c_input = __DEFAULT_ENTITY_LOADER(c_url, c_pubid, c_context)
+            if no_network:
+                c_input = xmlparser._xmlLoadWithoutNetwork(
+                    __DEFAULT_ENTITY_LOADER, c_url, c_pubid, c_context)
+            else:
+                c_input = __DEFAULT_ENTITY_LOADER(c_url, c_pubid, c_context)
 
     c_input_out[0] = c_input  # may be NULL
     return xmlerror.XML_ERR_OK
@@ -804,6 +815,9 @@ cdef class _ParserContext(_ResolverContext):
     cdef unsigned long _lock_owner_tid
     cdef bint _collect_ids
     cdef bint _owns_dict
+    # The parser forbids network access.  libxml2 does not know it when it loads resources
+    # with parser contexts of its own, e.g. imports of XML schemas.
+    cdef bint _no_network
 
     def __cinit__(self):
         self._collect_ids = True
@@ -825,6 +839,7 @@ cdef class _ParserContext(_ResolverContext):
         cdef _ParserContext context
         context = self.__class__()
         context._collect_ids = self._collect_ids
+        context._no_network = self._no_network
         context._validator = self._validator.copy()
         _initParserContext(context, self._resolvers._copy(), NULL)
         return context
@@ -1197,6 +1212,7 @@ cdef class _BaseParser:
         context = self._createContext(self.target, None)
 
         context._collect_ids = self._flags.collect_ids
+        context._no_network = (self._parse_options & xmlparser.XML_PARSE_NONET) != 0
         if self._parse_options & xmlparser.XML_PARSE_HUGE:
             context._dict.disableSizeLimit()
 
@@ -1225,6 +1241,7 @@ cdef class _BaseParser:
         context = self._createContext(self.target, self._events_to_collect)
 
         context._collect_ids = self._flags.collect_ids
+        context._no_network = (self._parse_options & xmlparser.XML_PARSE_NONET) != 0
         if self._parse_options & xmlparser.XML_PARSE_HUGE:
             context._dict.disableSizeLimit()
 

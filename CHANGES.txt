@@ -116,6 +116,12 @@ Bugs fixed
   libxml2 2.14 and later.
   Patch by Pierre-Yves Le Borgne.
 
+* LP#1234114: ``XMLSchema()`` loaded imported and included schemas over the network although the
+  parser of the schema document forbade network access (``no_network=True``, the default), with
+  libxml2 versions that support HTTP (before 2.15).  For a schema file name, the default parser
+  decides now, as for file objects.
+  Patch by Pierre-Yves Le Borgne.
+
 * GH#541: Tag and attribute names passed into ``xmlfile.element()`` and ``htmlfile.element()``
   were not validated and could inject arbitrary markup into the output.
   Patches by Nayana-Naik73.
