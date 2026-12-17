@@ -110,16 +110,29 @@ cdef RWLock _watched_lock = None
 cdef list _pending_items_log = None
 
 
+cdef int _log_items(str action, void** items, Py_ssize_t count) except -1:
+    if _pending_items_log is not None:
+        _pending_items_log.append((
+            action, [<object> items[i] for i in range(count)],
+            atomic_load(&_watched_lock._reader_count) < 0))
+    return 0
+
+
+# The lock calls these without a way to report an exception, so they log what they can:
+# a missing entry fails the test that watches the lock, and the items still get released.
+
 cdef void _log_processed_items(void** items, Py_ssize_t count) noexcept:
-    _pending_items_log.append((
-        "processed", [<object> items[i] for i in range(count)],
-        atomic_load(&_watched_lock._reader_count) < 0))
+    try:
+        _log_items("processed", items, count)
+    except:
+        pass
 
 
 cdef void _log_released_items(void** items, Py_ssize_t count) noexcept:
-    _pending_items_log.append((
-        "released", [<object> items[i] for i in range(count)],
-        atomic_load(&_watched_lock._reader_count) < 0))
+    try:
+        _log_items("released", items, count)
+    except:
+        pass
     for i in range(count):
         cpython.ref.Py_DECREF(<object> items[i])
     cpython.mem.PyMem_Free(items)
