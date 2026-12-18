@@ -97,6 +97,13 @@ Bugs fixed
   with ``IndexError``.  It is now kept as following sibling.
   Patch by cherith.
 
+* Entity references in a tree parsed with ``resolve_entities=False`` kept pointing to the entity
+  declarations of their document when they were moved to another document, and when
+  ``docinfo.clear()`` removed the declarations.  Reading their text or the value of an attribute
+  that contained them could then read freed memory.  They now use the entity declarations of
+  their current document, as libxml2 does when it moves them.
+  Patch by Pierre-Yves Le Borgne.
+
 * GH#565, GH#565: Several problems introduced by the ElementPath rewrite in 7.0a1 were fixed.
   Patch by Patrick Hintermayer.
 

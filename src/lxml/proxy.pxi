@@ -509,6 +509,11 @@ cdef int moveNodeToDocument(_Document doc, xmlDoc* c_source_doc,
     if not tree._isElementOrXInclude(c_element):
         return 0
 
+    if c_source_doc is not doc._c_doc and c_source_doc is not NULL and (
+            c_source_doc.intSubset is not NULL or c_source_doc.extSubset is not NULL):
+        # The entity references may refer to the entity declarations of the source document.
+        _resolveEntityReferences(c_element, doc._c_doc)
+
     # The proxies that we look up must stay alive until we have released the proxy
     # lock: if another thread drops its references meanwhile, releasing ours runs
     # _Element.__del__, which takes the same (non-reentrant) lock and deadlocks.
@@ -569,9 +574,44 @@ cdef void _setTreeDoc(xmlNode* c_node, xmlDoc* c_doc) noexcept:
 cdef inline void _fixDocChildren(xmlNode* c_child, xmlDoc* c_doc) noexcept:
     while c_child:
         c_child.doc = c_doc
-        if c_child.children:
+        # The children of entity references are their entity declarations.
+        if c_child.children and c_child.type != tree.XML_ENTITY_REF_NODE:
             _fixDocChildren(c_child.children, c_doc)
         c_child = c_child.next
+
+
+cdef void _resolveEntityReferences(xmlNode* c_top, xmlDoc* c_doc) noexcept:
+    """Let the entity reference nodes in the subtree refer to the entity declarations of
+    the document (or to none), as libxml2's xmlNodeSetDoc() does when it moves them.
+    libxml2 keeps a pointer to the declaration and its content in the node, and only looks
+    it up by name if the node has none.
+    """
+    cdef xmlNode* c_node = c_top
+    cdef xmlNode* c_child
+    cdef tree.xmlAttr* c_attr
+    if c_top is NULL:
+        return
+    tree.BEGIN_FOR_EACH_ELEMENT_FROM(c_top, c_node, 1)
+    if c_node.type == tree.XML_ENTITY_REF_NODE:
+        _resolveEntityReference(c_node, c_doc)
+    elif c_node.type == tree.XML_ELEMENT_NODE:
+        c_attr = c_node.properties
+        while c_attr is not NULL:
+            c_child = c_attr.children
+            while c_child is not NULL:
+                if c_child.type == tree.XML_ENTITY_REF_NODE:
+                    _resolveEntityReference(c_child, c_doc)
+                c_child = c_child.next
+            c_attr = c_attr.next
+    tree.END_FOR_EACH_ELEMENT_FROM(c_node)
+
+
+cdef void _resolveEntityReference(xmlNode* c_ref, xmlDoc* c_doc) noexcept:
+    cdef tree.xmlEntity* c_entity = NULL
+    if c_doc.intSubset is not NULL or c_doc.extSubset is not NULL:
+        c_entity = tree.xmlGetDocEntity(c_doc, c_ref.name)
+    c_ref.children = c_ref.last = <xmlNode*> c_entity
+    c_ref.content = c_entity.content if c_entity is not NULL else NULL
 
 
 cdef int _fixCNs(_Document doc, xmlNode* c_start_node, xmlNode* c_node,
