@@ -559,7 +559,7 @@ cdef public class _Document [ type LxmlDocumentType, object LxmlDocument ]:
             self._pending_nodes = c_nodes
             self._pending_capacity = self._pending_capacity * 2 + 4
         if self._pending_count == 0:
-            # Let the next writer process them (see _processPendingReleases()).
+            # Let the next thread with the write lock process them (see _processPendingReleases()).
             cpython.ref.Py_INCREF(self)
             if self._lock._add_pending_item(<void*> self) < 0:
                 cpython.ref.Py_DECREF(self)
@@ -1033,6 +1033,17 @@ cdef extern from *:
     int LXML_RELEASE_PROXY_IN_DEALLOC
 
 
+cdef inline void _deferProxyRelease(_Document doc, xmlNode* c_node) noexcept:
+    """Leave the release of the node's proxy to the next thread that holds the write lock
+    (see _processPendingReleases()).  Must be called under the proxy lock.
+    """
+    if doc._addPendingNode(c_node) == 0:
+        store_ptr_relaxed(&c_node._private, PENDING_RELEASE)
+    else:
+        # Out of memory.  We cannot keep the node, so its tree might never be freed.
+        store_ptr_relaxed(&c_node._private, NULL)
+
+
 @cython.linetrace(False)
 @cython.profile(False)
 cdef void _releaseProxyNode(_Element self) noexcept:
@@ -1042,9 +1053,7 @@ cdef void _releaseProxyNode(_Element self) noexcept:
     cdef xmlNode* c_node
     cdef xmlNode* c_top = NULL
     cdef _Document doc
-    cdef bint read_locked, is_registered
-    cdef void** pending_docs
-    cdef Py_ssize_t pending_count = 0
+    cdef bint read_locked, is_registered, upgraded = False
     if load_ptr_relaxed(<void**> &self._c_node) is NULL:
         # Never registered, or replaced by another proxy (see _replaceUnusableProxy()).
         return
@@ -1056,7 +1065,7 @@ cdef void _releaseProxyNode(_Element self) noexcept:
             return
         # Looking at the tree needs a read lock.  Waiting for it here could deadlock, e.g. if
         # this thread holds it and a writer waits for it, so if a writer holds the lock or
-        # waits for it, we leave the node to the next thread that holds the lock.
+        # waits for it, we leave the node to the next thread that holds the write lock.
         read_locked = doc._lock.try_lock_read()
         doc.lock_proxies()
         # Moving the node to another document requires the proxy locks of both documents.
@@ -1078,24 +1087,30 @@ cdef void _releaseProxyNode(_Element self) noexcept:
             store_ptr_relaxed(&c_node._private, NULL)
             # Search for other references to the tree.
             c_top = getDeallocationTop(c_node)
-        elif doc._addPendingNode(c_node) == 0:
-            store_ptr_relaxed(&c_node._private, PENDING_RELEASE)
+            # Freeing the tree changes the document (e.g. its ID table, which XPath id() reads),
+            # so it needs the write lock.  If other threads read the document, we leave the
+            # node to the last of them (see RWLock.unlock_read()).
+            if c_top is not NULL and not doc._lock._owns_write_lock(doc._lock._my_lock_id()):
+                upgraded = doc._lock.try_upgrade_read_lock()
+                if not upgraded:
+                    c_top = NULL
+                    _deferProxyRelease(doc, c_node)
         else:
-            # Out of memory.  We cannot keep the node, so its tree might never be freed.
-            store_ptr_relaxed(&c_node._private, NULL)
+            _deferProxyRelease(doc, c_node)
     doc.unlock_proxies()
 
     if read_locked:
         if c_top is not NULL:
             # Nothing refers to the tree any more.
             freeSubtree(c_top)
-        doc._lock.unlock_read()
-    elif is_registered and doc._lock.try_lock_read():
-        # The writer may have released the lock before it could see our pending node.
-        pending_docs = doc._lock._take_pending_items(&pending_count)
-        _processPendingReleases(pending_docs, pending_count)
-        doc._lock.unlock_read()
-        _releasePendingDocuments(pending_docs, pending_count)
+        if upgraded:
+            # (This releases the read lock, too.)
+            doc._lock.unlock_write()
+        else:
+            doc._lock.unlock_read()
+    elif is_registered:
+        # The threads that hold the lock may have released it before they could see our node.
+        doc._lock._process_pending_items_if_free()
 
 
 # Locking the document of an element.

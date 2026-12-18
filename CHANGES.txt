@@ -88,6 +88,12 @@ Bugs fixed
   since lxml 7.0.
   Patch by Pierre-Yves Le Borgne.
 
+* Dropping the last reference to an element that was removed from its document frees it,
+  which removes its ID attributes from the ID table of the document.  Other threads that
+  looked up IDs at the same time, e.g. with XPath ``id()``, could crash or get freed elements,
+  also with the GIL.  The element is now freed only while no other thread uses the document.
+  Patch by Pierre-Yves Le Borgne.
+
 * LP#2175571: Using an element in free-threaded Python while another thread moved it to
   another document could lock the wrong document and crash, since lxml 7.0.
   Patch by Pierre-Yves Le Borgne.

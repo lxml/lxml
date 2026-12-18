@@ -63,13 +63,21 @@ cdef class _RWLock:
     def try_lock_read(self) -> bool:
         return self._lock.try_lock_read()
 
+    def try_upgrade_read_lock(self) -> bool:
+        return self._lock.try_upgrade_read_lock()
+
     def add_pending_item(self, item):
-        """Leave an object to the next thread that releases the write lock.
+        """Leave an object to the next thread that holds the write lock.
         """
         cpython.ref.Py_INCREF(item)
         if self._lock._add_pending_item(<void*> item) < 0:
             cpython.ref.Py_DECREF(item)
             raise MemoryError()
+
+    def process_pending_items(self):
+        """Process the pending items with the write lock if it is free.
+        """
+        self._lock._process_pending_items_if_free()
 
     def watch_pending_items(self) -> list:
         """Start logging the pending items that this lock processes and releases,

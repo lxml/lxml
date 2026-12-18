@@ -395,16 +395,20 @@ cdef int canDeallocateChildNodes(xmlNode* c_parent) noexcept:
 #
 # Releasing a proxy (_releaseProxyNode()) may have to free the tree of its node, if it
 # was removed from the document and no other proxies refer to it.  Finding that out
-# requires a read lock of the document.  If a writer holds the lock or waits for it,
-# the release leaves the node to the next thread that holds the lock:  it replaces the
+# requires a read lock of the document, and freeing the tree requires the write lock,
+# since it changes the document (libxml2 removes the IDs of the tree from its ID table,
+# which readers use, e.g. in XPath id()).  The release must not wait for the lock, so
+# if a writer holds the lock or waits for it, or if other threads read the document,
+# it leaves the node to the next thread that holds the write lock:  it replaces the
 # proxy in the node by the PENDING_RELEASE marker (which keeps the tree from being
 # freed by others) and adds the node to the document's list of pending nodes, under
 # its proxy lock.  The document becomes a pending item of its lock, which processes
-# the pending nodes of its documents in unlock_write(), before it releases the write lock.
+# the pending nodes of its documents with the write lock: in unlock_write(), before
+# it releases the write lock, or when the last reader releases the lock.
 
 cdef void _processPendingReleases(void** docs, Py_ssize_t count) noexcept:
     """Finish the deferred proxy releases of the documents (the pending items of their
-    lock, see RWLock._take_pending_items()).  The caller holds the lock.
+    lock, see RWLock._take_pending_items()).  The caller holds the write lock.
     """
     cdef Py_ssize_t i, j, node_count
     cdef xmlNode** c_nodes

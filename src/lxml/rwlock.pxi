@@ -277,6 +277,26 @@ cdef extern from *:
     """
     const int LOCK_SPIN_COUNT "LXML_LOCK_SPIN_COUNT"
 
+
+cdef extern from *:
+    """
+    /* Acquire a cython.pymutex if that does not require waiting.  Returns 1 if it was acquired.
+       (The same condition as Cython's choice of the mutex type.) */
+    #if PY_VERSION_HEX > 0x030d0000 && !defined(Py_LIMITED_API)
+        /* A PyMutex: acquire it like the fast path of PyMutex_Lock(). */
+        static CYTHON_INLINE int __lxml_try_lock_mutex(PyMutex *mutex) {
+            uint8_t expected = _Py_UNLOCKED;
+            return _Py_atomic_compare_exchange_uint8(&mutex->_bits, &expected, _Py_LOCKED);
+        }
+    #else
+        /* A PyThread_type_lock. */
+        static CYTHON_INLINE int __lxml_try_lock_mutex(PyThread_type_lock *mutex) {
+            return PyThread_acquire_lock(*mutex, NOWAIT_LOCK) != 0;
+        }
+    #endif
+    """
+    bint try_lock_mutex "__lxml_try_lock_mutex" (cython.pymutex* mutex) noexcept
+
 cdef const nonatomic_int max_lock_reader_count = 1 << 30
 
 # Work that threads leave to the next holder of a lock, see RWLock._add_pending_item().
@@ -426,6 +446,9 @@ cdef class RWLock:
         readers_before = atomic_decr(&self._reader_count)
         assert readers_before != 0
         if readers_before >= 0:
+            if readers_before == 1 and atomic_load(&self._pending_items_count):
+                # The last reader: process what other threads left to the lock meanwhile.
+                self._process_pending_items_if_free()
             return
 
         if self._owns_write_lock(self._my_lock_id()):
@@ -506,6 +529,16 @@ cdef class RWLock:
             pending_items = self._take_pending_items(&pending_count)
             _process_pending_items(pending_items, pending_count)
 
+        self._release_write_lock()
+
+        if pending_items is not NULL:
+            _release_pending_items(pending_items, pending_count)
+        if atomic_load(&self._pending_items_count):
+            # Other threads left work to us while we released the lock.
+            self._process_pending_items_if_free()
+
+    @cython.final
+    cdef void _release_write_lock(self) noexcept:
         store_relaxed(&self._write_locked_id, 0)
 
         readers = atomic_add(&self._reader_count, max_lock_reader_count) + max_lock_reader_count
@@ -514,16 +547,37 @@ cdef class RWLock:
 
         self._writer_lock.release()
 
-        if pending_items is not NULL:
-            _release_pending_items(pending_items, pending_count)
+    cdef bint try_upgrade_read_lock(self) noexcept:
+        """Exchange the read lock of this thread for the write lock if that does not require
+        waiting, i.e. if this thread is the only reader and no writer holds or waits for the
+        lock.  unlock_write() then releases both.  Returns True if the write lock was acquired.
+        """
+        return self._try_claim_write_lock(1)
+
+    @cython.final
+    cdef bint _try_claim_write_lock(self, nonatomic_int readers) noexcept:
+        """Acquire the write lock if that does not require waiting and the lock has the given
+        number of readers (which are this thread's and do not count after this).
+        """
+        # Writers claim the lock only while they hold the writer lock.
+        if not try_lock_mutex(&self._writer_lock):
+            return False
+        if not atomic_compare_exchange(&self._reader_count, &readers, -max_lock_reader_count):
+            self._writer_lock.release()
+            return False
+        store_relaxed(&self._write_locked_id, self._my_lock_id())
+        inc_perf_counter(&self._perf_counters.write_acquired)
+        return True
 
     # Pending items.
 
     cdef int _add_pending_item(self, void* item) noexcept:
-        """Leave an item to the next thread that holds the write lock, which processes it in
-        unlock_write() (see '_process_pending_items'), if this thread could not acquire the
-        lock without waiting.  To be safe from races with that writer, call
-        _take_pending_items() if try_lock_read() succeeds afterwards.
+        """Leave an item to be processed under the write lock (see '_process_pending_items'),
+        if this thread could not acquire it without waiting.  The thread that releases the
+        lock last (a writer in unlock_write(), or the last reader in unlock_read()) processes
+        it with the write lock.  If this thread does not hold the read lock, it must call
+        _process_pending_items_if_free() afterwards, since that thread may have released
+        the lock in between.
         Returns -1 if out of memory.
         """
         cdef void** items
@@ -540,6 +594,40 @@ cdef class RWLock:
             self._pending_items[count] = item
             atomic_incr(&self._pending_items_count)
         return 0
+
+    cdef void _process_pending_items_if_free(self) noexcept:
+        """Process the pending items with the write lock, if that does not require waiting.
+
+        Otherwise, the threads that hold the lock process them when they release it:  every
+        thread that held the writer lock (which writers take before they claim the lock)
+        calls this after releasing it, and so does the last reader.
+        """
+        cdef void** pending_items
+        cdef Py_ssize_t pending_count
+        cdef nonatomic_int readers
+        if self._owns_write_lock(self._my_lock_id()):
+            # unlock_write() processes them.
+            return
+        while atomic_load(&self._pending_items_count):
+            if not try_lock_mutex(&self._writer_lock):
+                # A writer, or another thread here, holds it and checks after releasing it.
+                return
+            readers = 0
+            if not atomic_compare_exchange(&self._reader_count, &readers, -max_lock_reader_count):
+                # Readers hold the lock.  The last of them checks after it left, unless
+                # they all left meanwhile (and maybe checked before another thread left items
+                # here, which then could not get the writer lock).
+                self._writer_lock.release()
+                if atomic_load(&self._reader_count) != 0:
+                    return
+                continue
+            store_relaxed(&self._write_locked_id, self._my_lock_id())
+            inc_perf_counter(&self._perf_counters.write_acquired)
+            pending_items = self._take_pending_items(&pending_count)
+            _process_pending_items(pending_items, pending_count)
+            self._release_write_lock()
+            if pending_items is not NULL:
+                _release_pending_items(pending_items, pending_count)
 
     cdef void** _take_pending_items(self, Py_ssize_t* count) noexcept:
         """Return the pending items (in a memory block for '_release_pending_items') and

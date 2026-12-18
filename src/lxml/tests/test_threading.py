@@ -781,6 +781,82 @@ class ThreadingTestCase(HelperTestCase):
         self.assertEqual(b'<root><c/></root>', self.etree.tostring(root))
         self.assertEqual('c', root[0].tag)
 
+    @unittest.skipIf(IS_PYPY, "PyPy deallocates objects later")
+    def test_proxy_release_while_reading_ids(self):
+        # A thread drops the last reference to an element with an ID that it removed from
+        # the document, while another thread reads the document.  Freeing the element
+        # removes its ID from the ID table of the document, so it must wait until the
+        # reader is done:  the reader still finds it by its ID, as a valid element.
+        reading = threading.Event()
+        released = threading.Event()
+        found = []
+
+        class LookupThatReadsIds(self.etree.CustomElementClassLookup):
+            def lookup(self, node_type, document, namespace, name):
+                # Called while the reading thread holds the read lock of the document.
+                if name == 'start-reading':
+                    reading.set()
+                    released.wait()
+                    try:
+                        found.append(ids['removed'])
+                    except KeyError:
+                        found.append(None)
+                return None
+
+        parser = self.etree.XMLParser()
+        parser.set_element_class_lookup(LookupThatReadsIds())
+        root, ids = self.etree.XMLDTDID(
+            '<!DOCTYPE root [<!ATTLIST e id ID #IMPLIED>]>'
+            '<root><start-reading/><e id="removed"/></root>', parser)
+        removed = root[1]
+        root.remove(removed)
+
+        reader = threading.Thread(target=lambda: root[0])
+        reader.start()
+        reading.wait()
+        del removed
+        released.set()
+        reader.join()
+
+        self.assertEqual(1, len(found))
+        self.assertIsNotNone(found[0])
+        self.assertEqual('e', found[0].tag)
+        self.assertEqual('removed', found[0].get('id'))
+        self.assertIsNone(found[0].getparent())
+
+    def test_concurrent_proxy_release_and_id_lookups(self):
+        # Threads look up IDs while another thread adds elements with these IDs, removes
+        # them and drops their last reference, which frees them.
+        root, ids = self.etree.XMLDTDID(
+            '<!DOCTYPE root [<!ATTLIST e id ID #IMPLIED>]><root>' +
+            ''.join(f'<e id="k{i}"/>' for i in range(20)) + '</root>')
+        new_ids = [f'x{i}' for i in range(8)]
+        changed = threading.Event()
+
+        def add_and_remove():
+            try:
+                for i in range(2000):
+                    element = self.etree.SubElement(root, 'e', id=new_ids[i % len(new_ids)])
+                    root.remove(element)
+                    del element
+            finally:
+                changed.set()
+
+        def look_up_ids():
+            i = 0
+            while not changed.is_set():
+                key = new_ids[i % len(new_ids)]
+                try:
+                    element = ids[key]
+                except KeyError:
+                    pass
+                else:
+                    self.assertEqual(key, element.get('id'))
+                i += 1
+
+        self._run_threads(3, look_up_ids, main_func=add_and_remove)
+        self.assertEqual(20, len(root))
+
     def test_concurrent_moves_between_documents(self):
         # Threads that use an element while another thread moves it between two documents
         # with different locks (different parsers) must lock its current document.

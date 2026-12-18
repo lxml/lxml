@@ -185,15 +185,81 @@ class RWLockTest(unittest.TestCase):
             ["inner unlock", ("processed", ["a", "b"], True), ("released", ["a", "b"], False)],
             log)
 
-        # Readers leave them to the next writer.
+    def test_pending_items_processed_by_last_reader(self):
+        lock = RWLock()
+        log = lock.watch_pending_items()
+        reading = threading.Event()
+        release = threading.Event()
+
+        def read():
+            lock.lock_read()
+            reading.set()
+            release.wait()
+            lock.unlock_read()
+
+        with self.run_threads(read):
+            reading.wait()
+            lock.lock_read()
+            lock.add_pending_item("a")
+            lock.unlock_read()
+            # Left to the reader that is still reading.
+            self.assertEqual([], log)
+            release.set()
+
+        # Processed with the write lock, released after that.
+        self.assertEqual([("processed", ["a"], True), ("released", ["a"], False)], log)
+        self.assertEqual(0, lock.reader_count)
+        self.assertFalse(lock.writer_blocking_readers)
+
+    def test_pending_items_processed_if_lock_free(self):
+        lock = RWLock()
+        log = lock.watch_pending_items()
+        lock.add_pending_item("a")
+        lock.process_pending_items()
+        self.assertEqual([("processed", ["a"], True), ("released", ["a"], False)], log)
+        self.assertEqual(0, lock.reader_count)
+        self.assertFalse(lock.writer_blocking_readers)
+
+        # Not while another thread reads: it processes them when it releases the lock.
         del log[:]
-        lock.add_pending_item("c")
+        reading = threading.Event()
+        release = threading.Event()
+
+        def read():
+            lock.lock_read()
+            reading.set()
+            release.wait()
+            lock.unlock_read()
+
+        with self.run_threads(read):
+            reading.wait()
+            lock.add_pending_item("b")
+            lock.process_pending_items()
+            self.assertEqual([], log)
+            release.set()
+
+        self.assertEqual([("processed", ["b"], True), ("released", ["b"], False)], log)
+
+    @assert_perf_counters(read_acquired=3, write_acquired=1)
+    def test_try_upgrade_read_lock(self, lock):
         lock.lock_read()
-        lock.unlock_read()
-        self.assertEqual([], log)
-        lock.lock_write()
+        self.assertTrue(lock.try_upgrade_read_lock())
+        self.assertTrue(lock.writer_blocking_readers)
+        self.assertEqual(threading.get_ident(), lock.lock_thread_id)
         lock.unlock_write()
-        self.assertEqual([("processed", ["c"], True), ("released", ["c"], False)], log)
+        # The read lock is gone, too.
+        self.assertEqual(0, lock.reader_count)
+        self.assertFalse(lock.writer_blocking_readers)
+
+        # Not if there are other readers.
+        lock.lock_read()
+        lock.lock_read()
+        self.assertFalse(lock.try_upgrade_read_lock())
+        self.assertEqual(2, lock.reader_count)
+        self.assertFalse(lock.writer_blocking_readers)
+        lock.unlock_read()
+        lock.unlock_read()
+        self.assertEqual(0, lock.reader_count)
 
     @assert_perf_counters(write_acquired=3)
     def test_lock_write(self, lock):
