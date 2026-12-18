@@ -50,11 +50,17 @@ cdef extern from *:
         #define __lxml_load_dict_owner(ptr)  _Py_atomic_load_uintptr_relaxed(ptr)
         #define __lxml_store_dict_owner(ptr, value) \
             _Py_atomic_store_uintptr_relaxed((ptr), (value))
+        /* A parser publishes the names dicts of its contexts once, see _BaseParser._findDict(). */
+        #define __lxml_load_parser_dict(ptr)  _Py_atomic_load_ptr_acquire(ptr)
+        #define __lxml_store_parser_dict(ptr, value) \
+            _Py_atomic_store_ptr_release((ptr), (value))
         #define __lxml_GIL_GUARDS_DICT  0
     #else
         /* The users of the dict hold the GIL while they read or set its owner. */
         #define __lxml_load_dict_owner(ptr)  (*(ptr))
         #define __lxml_store_dict_owner(ptr, value)  ((void) (*(ptr) = (value)))
+        #define __lxml_load_parser_dict(ptr)  (*(ptr))
+        #define __lxml_store_parser_dict(ptr, value)  ((void) (*(ptr) = (value)))
         #define __lxml_GIL_GUARDS_DICT  1
     #endif
     """
@@ -63,6 +69,8 @@ cdef extern from *:
         dict_owner_id* ptr) noexcept nogil
     void store_dict_owner "__lxml_store_dict_owner" (
         dict_owner_id* ptr, dict_owner_id value) noexcept nogil
+    void* load_parser_dict "__lxml_load_parser_dict" (void** ptr) noexcept nogil
+    void store_parser_dict "__lxml_store_parser_dict" (void** ptr, void* value) noexcept nogil
     const bint GIL_GUARDS_DICT "__lxml_GIL_GUARDS_DICT"
 
 
@@ -801,7 +809,8 @@ cdef class _ParserContext(_ResolverContext):
     cdef xmlparser.xmlExternalEntityLoader _orig_loader
     cdef _Document _doc
     cdef cython.pymutex _lock
-    cdef unsigned long _lock_owner_tid
+    # Read by other threads in prepare().
+    cdef thread_id _lock_owner_tid
     cdef bint _collect_ids
     cdef bint _owns_dict
 
@@ -854,15 +863,16 @@ cdef class _ParserContext(_ResolverContext):
         caller owns it already, as the feed parser does in each feed() call.
         """
         cdef int result
-        cdef unsigned long current_tid
+        cdef thread_id current_tid
         cdef bint owns_dict
         current_tid = python.PyThread_get_thread_ident() + 1  # allow 0 == no thread
-        if self._lock_owner_tid == current_tid:
+        # Only this thread sets or clears its own id, so another value is stale at most.
+        if load_relaxed(&self._lock_owner_tid) == current_tid:
             raise RuntimeError("Parser is already used by this thread. Raising to prevent deadlock.")
         # Lock the dict first: its owner may start a parser run, e.g. in XInclude.
         owns_dict = self._dict.lock_owned()
         self._lock.acquire()
-        self._lock_owner_tid = current_tid
+        store_relaxed(&self._lock_owner_tid, current_tid)
         self._owns_dict = owns_dict
         self._error_log.clear()
         self._doc = None
@@ -886,7 +896,7 @@ cdef class _ParserContext(_ResolverContext):
     cdef void _releaseLocks(self) noexcept:
         cdef bint owns_dict = self._owns_dict
         self._owns_dict = False
-        self._lock_owner_tid = 0
+        store_relaxed(&self._lock_owner_tid, 0)
         self._lock.release()
         if owns_dict:
             self._dict.unlock_owned()
@@ -1130,6 +1140,10 @@ cdef class _BaseParser:
     cdef _ResolverRegistry _resolvers
     cdef _ParserContext _parser_context
     cdef _ParserContext _push_parser_context
+    # The '_ParserDictionary' of each context, or NULL, with a reference of its own.  Other
+    # threads read them in _findDict() while this one may be creating the contexts.
+    cdef void* _parser_dict
+    cdef void* _push_parser_dict
     cdef RWLock _lock
     cdef int _parse_options
     cdef ParserFlags _flags
@@ -1141,6 +1155,10 @@ cdef class _BaseParser:
 
     def __cinit__(self):
         self._lock = RWLock()
+
+    def __dealloc__(self):
+        python.Py_XDECREF(<python.PyObject*> self._parser_dict)
+        python.Py_XDECREF(<python.PyObject*> self._push_parser_dict)
 
     def __init__(self, int parse_options, bint for_html, XMLSchema schema,
                  remove_comments, remove_pis, strip_cdata, collect_ids,
@@ -1190,7 +1208,9 @@ cdef class _BaseParser:
 
     cdef _ParserContext _getParserContext(self):
         cdef xmlparser.xmlParserCtxt* pctxt
-        context = self._parser_context
+        # Another thread may be setting it.
+        with cython.critical_section(self):
+            context = self._parser_context
         if context is not None:
             return context
 
@@ -1211,6 +1231,8 @@ cdef class _BaseParser:
         with cython.critical_section(self):
             if self._parser_context is None:
                 self._parser_context = context
+                python.Py_INCREF(context._dict)
+                store_parser_dict(&self._parser_dict, <void*> context._dict)
             else:
                 # Race condition, discard newly created context and reuse existing one.
                 context = self._parser_context
@@ -1218,7 +1240,9 @@ cdef class _BaseParser:
 
     cdef _ParserContext _getPushParserContext(self):
         cdef xmlparser.xmlParserCtxt* pctxt
-        context = self._push_parser_context
+        # Another thread may be setting it.
+        with cython.critical_section(self):
+            context = self._push_parser_context
         if context is not None:
             return context
 
@@ -1239,6 +1263,8 @@ cdef class _BaseParser:
         with cython.critical_section(self):
             if self._push_parser_context is None:
                 self._push_parser_context = context
+                python.Py_INCREF(context._dict)
+                store_parser_dict(&self._push_parser_dict, <void*> context._dict)
             else:
                 # Race condition, discard newly created context and reuse existing one.
                 context = self._push_parser_context
@@ -1341,12 +1367,14 @@ cdef class _BaseParser:
     cdef python.PyObject* _findDict(self, tree.xmlDict* c_dict) noexcept:
         """Return the (borrowed) '_ParserDictionary' of this parser that owns 'c_dict', or NULL.
         """
-        if (self._parser_context is not None and
-                self._parser_context._dict._c_dict is c_dict):
-            return <python.PyObject*> self._parser_context._dict
-        if (self._push_parser_context is not None and
-                self._push_parser_context._dict._c_dict is c_dict):
-            return <python.PyObject*> self._push_parser_context._dict
+        # Tree operations call this all the time, so read the dicts without the critical
+        # section: _getParserContext() and _getPushParserContext() set each of them once.
+        cdef void* names_dict = load_parser_dict(&self._parser_dict)
+        if names_dict is not NULL and (<_ParserDictionary> names_dict)._c_dict is c_dict:
+            return <python.PyObject*> names_dict
+        names_dict = load_parser_dict(&self._push_parser_dict)
+        if names_dict is not NULL and (<_ParserDictionary> names_dict)._c_dict is c_dict:
+            return <python.PyObject*> names_dict
         return NULL
 
     @property
@@ -1370,10 +1398,12 @@ cdef class _BaseParser:
     @property
     def dict_size(self):
         cdef size_t size = 0
-        if self._parser_context is not None:
-            size += self._parser_context._dict.getDictSize()
-        if self._push_parser_context is not None:
-            size += self._push_parser_context._dict.getDictSize()
+        cdef void* names_dict = load_parser_dict(&self._parser_dict)
+        if names_dict is not NULL:
+            size += (<_ParserDictionary> names_dict).getDictSize()
+        names_dict = load_parser_dict(&self._push_parser_dict)
+        if names_dict is not NULL:
+            size += (<_ParserDictionary> names_dict).getDictSize()
         return size
 
     def set_element_class_lookup(self, ElementClassLookup lookup = None):
