@@ -290,6 +290,30 @@ class ClassLookupTestCase(HelperTestCase):
                           TestElement.FIND_ME)
         self.assertFalse(hasattr(root[0][1], 'FIND_ME'))
 
+    def test_global_lookup_reset(self):
+        class TestElement(etree.ElementBase):
+            FIND_ME = "custom"
+
+        class MyLookup(etree.CustomElementClassLookup):
+            def lookup(self, t, d, ns, name):
+                return TestElement if t == 'element' else None
+
+        xml = b'<!DOCTYPE root [<!ENTITY e "x">]><root><!--c--><?pi?><a>&e;</a></root>'
+        parser = etree.XMLParser(resolve_entities=False)
+
+        def classes(root):
+            return [type(root)] + [type(el) for el in root] + [type(el) for el in root[-1]]
+
+        etree.set_element_class_lookup(MyLookup())
+        self.assertEqual(
+            [TestElement, etree._Comment, etree._ProcessingInstruction, TestElement, etree._Entity],
+            classes(etree.XML(xml, parser)))
+
+        etree.set_element_class_lookup()
+        self.assertEqual(
+            [etree._Element, etree._Comment, etree._ProcessingInstruction, etree._Element, etree._Entity],
+            classes(etree.XML(xml, parser)))
+
     def test_custom_lookup_ns_fallback(self):
         class TestElement1(etree.ElementBase):
             FIND_ME = "custom"
