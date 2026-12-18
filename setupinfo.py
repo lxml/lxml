@@ -3,6 +3,7 @@ import io
 import os
 import os.path
 import subprocess
+import sysconfig
 
 from setuptools.command.build_ext import build_ext as _build_ext
 from distutils.core import Extension
@@ -377,7 +378,11 @@ def define_macros():
     # Disable showing C lines in tracebacks, unless explicitly requested.
     macros.append(('CYTHON_CLINE_IN_TRACEBACK', '1' if OPTION_WITH_CLINES else '0'))
     # Use compact type specs to reduce the declaration size of our many extension types.
-    macros.append(('CYTHON_USE_TYPE_SPECS', '1'))
+    # Not in free-threaded Python, where they make the types heap types, whose reference
+    # counts all threads change at the same time, e.g. for each element proxy that they create
+    # or deallocate, which serialises these threads.  Static types are immortal.
+    if not sysconfig.get_config_var('Py_GIL_DISABLED'):
+        macros.append(('CYTHON_USE_TYPE_SPECS', '1'))
     # PyPy crashes when accessing objects in tp_finalize().
     if IS_PYPY:
         macros.append(('CYTHON_USE_TP_FINALIZE', '0'))
