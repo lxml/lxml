@@ -93,6 +93,10 @@ Bugs fixed
   when another thread released its last references to elements in the moved subtree.
   Patch by Pierre-Yves Le Borgne.
 
+* A ``TreeBuilder`` as parser target failed on documents that declare a default namespace,
+  with the misleading error "missing toplevel element".
+  Patch by Pierre-Yves Le Borgne.
+
 * LP#2011542: A processing instruction after the root element crashed ``lxml.sax.ElementTreeContentHandler``
   with ``IndexError``.  It is now kept as following sibling.
   Patch by cherith.
