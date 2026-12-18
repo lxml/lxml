@@ -229,6 +229,14 @@ class ETreeXSLTTestCase(HelperTestCase):
             finally:
                 os.rmdir(tempdir)
 
+    @unittest.skipUnless(os.path.exists('/dev/full'), "needs /dev/full")
+    def test_xslt_write_output_disk_full(self):
+        # Writing to /dev/full fails with ENOSPC.  The small result stays in the
+        # output buffer until the file gets closed.
+        with self._xslt_setup(expected='') as res:
+            self.assertRaises(OSError, res[0].write_output, '/dev/full')
+            res[0] = ''
+
     def test_xslt_unicode(self):
         expected = '''
             <?xml version="1.0"?>

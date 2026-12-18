@@ -153,8 +153,8 @@ cdef _tostring(_Element element, encoding, doctype, method,
             result = <bytes>(<unsigned char*>tree.xmlBufContent(
                 c_result_buffer))[:tree.xmlBufUse(c_result_buffer)]
     finally:
-        error_result = tree.xmlOutputBufferClose(c_buffer)
-    if error_result == -1:
+        error_result = _closeOutputBuffer(c_buffer)
+    if error_result != xmlerror.XML_ERR_OK:
         _raiseSerialisationError(error_result)
     return result
 
@@ -221,6 +221,25 @@ cdef _raiseSerialisationError(int error_result):
     if message is None:
         message = f"unknown error {error_result}"
     raise SerialisationError, message
+
+
+cdef int _closeOutputBuffer(tree.xmlOutputBuffer* c_buffer) noexcept nogil:
+    """Close an output buffer and return its error code, XML_ERR_OK if writing succeeded.
+
+    Closing writes the data that is still buffered, which can fail as well.
+    xmlOutputBufferClose() returns the number of bytes written or an error:
+    the negative error code since libxml2 2.13, -1 before.  Older libxml2 versions
+    could also return a negative number of bytes for large outputs (LP#1570388).
+    """
+    cdef int error_result = c_buffer.error
+    cdef int result = tree.xmlOutputBufferClose(c_buffer)
+    if error_result == xmlerror.XML_ERR_OK:
+        if _LIBXML_VERSION_INT >= 21300:
+            if result < 0:
+                error_result = -result
+        elif result == -1:
+            error_result = -1
+    return error_result
 
 
 ############################################################
@@ -772,14 +791,7 @@ cdef int _serialise_node(tree.xmlOutputBuffer* c_buffer, const_xmlChar* c_doctyp
     _writeNodeToBuffer(
         c_buffer, c_node, c_enc, c_doctype, c_method,
         write_xml_declaration, write_doctype, pretty_print, with_tail, standalone)
-    error_result = c_buffer.error
-    if error_result == xmlerror.XML_ERR_OK:
-        error_result = tree.xmlOutputBufferClose(c_buffer)
-        if error_result != -1:
-            error_result = xmlerror.XML_ERR_OK
-    else:
-        tree.xmlOutputBufferClose(c_buffer)
-    return error_result
+    return _closeOutputBuffer(c_buffer)
 
 
 cdef _FilelikeWriter _create_output_buffer(
@@ -903,11 +915,11 @@ cdef _tofilelikeC14N(f, _Element element, bint exclusive, bint with_comments,
                         c_doc, NULL, exclusive, c_inclusive_ns_prefixes,
                         with_comments, c_buffer)
             finally:
-                error = tree.xmlOutputBufferClose(c_buffer)
+                error = _closeOutputBuffer(c_buffer)
             if bytes_count < 0:
                 error = bytes_count
-            elif error != -1:
-                error = xmlerror.XML_ERR_OK
+            elif error != xmlerror.XML_ERR_OK:
+                error = -1
         else:
             raise TypeError(f"File or filename expected, got '{python._fqtypename(f)}'")
     finally:
@@ -1782,10 +1794,7 @@ cdef class _IncrementalFileWriter:
                 raise LxmlSyntaxError("no content written")
             if self._element_stack:
                 raise LxmlSyntaxError("pending open tags on close")
-        error_result = self._c_out.error
-        close_error_result = tree.xmlOutputBufferClose(self._c_out)
-        if error_result == xmlerror.XML_ERR_OK and close_error_result == -1:
-            error_result = -1
+        error_result = _closeOutputBuffer(self._c_out)
         self._status = WRITER_FINISHED
         self._c_out = NULL
         del self._element_stack[:]

@@ -374,6 +374,12 @@ class ETreeIOTestCase(_IOTestCaseBase):
                 output = tostring(root)
                 self.assertEqual(output, data)
 
+    @unittest.skipUnless(os.path.exists('/dev/full'), "needs /dev/full")
+    def test_write_filename_disk_full(self):
+        # Writing to /dev/full fails with ENOSPC.  The small tree stays in the
+        # output buffer until the file gets closed.
+        self.assertRaises(self.etree.SerialisationError, self.tree.write, '/dev/full')
+
     def test_write_compressed_text(self):
         Element = self.etree.Element
         SubElement = self.etree.SubElement
