@@ -61,8 +61,7 @@ cdef class XInclude:
 
         try:
             self._error_log.connect()
-            doc = node._doc
-            doc.lock_write()
+            doc = _writeLockedDocument(node)
             # XInclude parses the included documents with the names dict.  Replace the
             # global resource loader of libxml2 < 2.14 only once we own the dict, since a
             # parser that owned it before resets the loader when it ends.
