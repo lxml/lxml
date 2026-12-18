@@ -27,23 +27,83 @@ class ExternalDocumentTestCase(HelperTestCase):
         except ImportError:
             raise unittest.SkipTest("ctypes support missing")
 
-    def test_external_document_adoption(self):
-        if os.environ.get('LXML_TEST_EXTERNAL_DOCUMENT_SUBPROCESS'):
-            self._test_external_document_adoption()
-            return
-
+    def _run_in_subprocess(self, test_name):
         basedir = os.path.dirname(os.path.dirname(os.path.dirname(
             os.path.dirname(os.path.abspath(__file__)))))
         env = os.environ.copy()
         env['LXML_TEST_EXTERNAL_DOCUMENT_SUBPROCESS'] = '1'
         result = subprocess.run(
             [sys.executable, os.path.join(basedir, 'test.py'), '-q',
-             'lxml/tests/test_external_document.py'],
+             'lxml/tests/test_external_document.py', test_name],
             cwd=basedir, env=env, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, universal_newlines=True)
         if result.returncode == SKIPPED_EXIT_STATUS:
             self.skipTest("lxml.etree does not export libxml2's functions")
         self.assertEqual(0, result.returncode, result.stdout)
+
+    def test_external_document_adoption(self):
+        if os.environ.get('LXML_TEST_EXTERNAL_DOCUMENT_SUBPROCESS'):
+            self._test_external_document_adoption()
+        else:
+            self._run_in_subprocess('test_external_document_adoption')
+
+    def test_foreign_text_reader_with_lxml_entity_loader(self):
+        # LP#911039: other libxml2 users in the process call lxml's entity loader while it is
+        # installed globally, here an xmlTextReader during an XSLT transformation.  It keeps
+        # itself in the '_private' field of its parser context, where lxml keeps its own context.
+        if os.environ.get('LXML_TEST_EXTERNAL_DOCUMENT_SUBPROCESS'):
+            self._test_foreign_text_reader_with_lxml_entity_loader()
+        else:
+            self._run_in_subprocess('test_foreign_text_reader_with_lxml_entity_loader')
+
+    def _test_foreign_text_reader_with_lxml_entity_loader(self):
+        import ctypes
+        import tempfile
+
+        libxml2 = ctypes.CDLL(etree.__file__)
+        if not hasattr(libxml2, 'xmlReaderForMemory'):
+            os._exit(SKIPPED_EXIT_STATUS)  # see _test_external_document_adoption()
+        new_reader = libxml2.xmlReaderForMemory
+        new_reader.restype = ctypes.c_void_p
+        new_reader.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p,
+                               ctypes.c_char_p, ctypes.c_int]
+        read = libxml2.xmlTextReaderRead
+        read.restype = ctypes.c_int
+        read.argtypes = [ctypes.c_void_p]
+        free_reader = libxml2.xmlFreeTextReader
+        free_reader.restype = None
+        free_reader.argtypes = [ctypes.c_void_p]
+        XML_PARSE_NOENT, XML_PARSE_DTDLOAD = 2, 4
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            dtd_path = os.path.join(temp_dir, 'external.dtd')
+            with open(dtd_path, 'w') as f:
+                f.write('<!ENTITY e "external">')
+            data = f'<!DOCTYPE r SYSTEM "{dtd_path}"><r>&e;</r>'.encode()
+
+            def read_foreign(*args):
+                reader = new_reader(data, len(data), b'foreign.xml', None,
+                                    XML_PARSE_DTDLOAD | XML_PARSE_NOENT)
+                results = []
+                while not results or results[-1] == 1:
+                    results.append(read(reader))
+                free_reader(reader)
+                return ' '.join(map(str, results))
+
+            expected = read_foreign()
+            style = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:myns="testns"
+    exclude-result-prefixes="myns">
+  <xsl:template match="/"><A><xsl:value-of select="myns:read()"/></A></xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'read'): read_foreign})
+            result = style(etree.XML('<a/>'))
+
+        # The reader reports success (1) for each node and 0 at the end, -1 on errors,
+        # e.g. if it could not load the DTD that declares the entity.
+        self.assertEqual('0', expected.split()[-1], expected)
+        self.assertEqual(f'<A>{expected}</A>', etree.tostring(result.getroot(), encoding='unicode'))
 
     def _test_external_document_adoption(self):
         import ctypes
