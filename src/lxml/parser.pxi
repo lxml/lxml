@@ -1777,6 +1777,10 @@ cdef class _FeedParser(_BaseParser):
         error = 0
         if not self._feed_parser_running:
             context.prepare(set_document_loader=False)
+            if isinstance(context, _SaxParserContext):
+                # The new document belongs to this parser, also after earlier documents:
+                # startDocument() forgets the parser again to break the reference cycle.
+                (<_SaxParserContext> context)._parser = self
             self._feed_parser_running = 1
             c_filename = (_cstr(self._filename)
                           if self._filename is not None else NULL)

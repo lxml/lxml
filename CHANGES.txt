@@ -126,6 +126,11 @@ Bugs fixed
 
 * LP#2165904: Content of PIs and comments set through their ``.text`` property was not validated.
 
+* Pull parsers that collect parse events created all documents after the first one
+  for the default parser instead of themselves, so that these documents did not use
+  the element class lookup of the parser.
+  Patch by Pierre-Yves Le Borgne.
+
 * GH#601: XSLT transformations with ``regexp=False`` could run with only a read lock on their input
   document, although libxslt modifies it, e.g. for ``xsl:strip-space``.  Concurrent readers
   in other threads could see inconsistent trees or crash.
