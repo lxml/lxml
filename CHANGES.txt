@@ -139,6 +139,11 @@ Bugs fixed
 
 * A few out-of-memory cases now raise ``MemoryError`` with libxml2 2.13+.
 
+* LP#2175697: Assigning the value of a checkbox group or of a ``<select multiple>`` in
+  ``lxml.html`` back to it, also through ``form.fields = dict(form.fields)``, unchecked or
+  deselected all of its options.
+  Patch by Pierre-Yves Le Borgne.
+
 * GH#545: ``lxml.html.fill_form()`` now selects the matching ``<option>`` of a single-valued ``<select>``
   instead of setting a ``value`` attribute on the ``<select>`` element.
   Patch by Alex Castillo Gonzalez.
