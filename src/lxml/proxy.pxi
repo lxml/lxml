@@ -30,10 +30,51 @@ cdef extern from *:
     static char __lxml_pending_release_marker;
     #define __LXML_PENDING_RELEASE  ((void*) &__lxml_pending_release_marker)
 
+    /* The proxies whose release has begun in _releaseProxyNode(), with the GIL.  Their release
+       unregisters them only later, and other threads can run in between, e.g. at each traced
+       line in builds with line tracing, which calls into Python code there.  The entries
+       live on the stack of the releasing threads, the GIL protects the list. */
+    #ifndef Py_GIL_DISABLED
+        typedef struct __lxml_releasing_proxy {
+            PyObject *proxy;
+            struct __lxml_releasing_proxy *next;
+        } __lxml_releasing_proxy;
+        static __lxml_releasing_proxy *__lxml_releasing_proxies = NULL;
+
+        static CYTHON_INLINE void __lxml_begin_proxy_release(__lxml_releasing_proxy *entry, PyObject *proxy) {
+            entry->proxy = proxy;
+            entry->next = __lxml_releasing_proxies;
+            __lxml_releasing_proxies = entry;
+        }
+
+        static CYTHON_INLINE void __lxml_end_proxy_release(__lxml_releasing_proxy *entry) {
+            __lxml_releasing_proxy **link = &__lxml_releasing_proxies;
+            while (*link != entry) {
+                link = &(*link)->next;
+            }
+            *link = entry->next;
+        }
+
+        static CYTHON_INLINE int __lxml_is_releasing_proxy(PyObject *proxy) {
+            __lxml_releasing_proxy *entry;
+            for (entry = __lxml_releasing_proxies; entry; entry = entry->next) {
+                if (entry->proxy == proxy)
+                    return 1;
+            }
+            return 0;
+        }
+    #else
+        /* PyUnstable_TryIncRef() tells (see _lx__getProxy()). */
+        typedef struct { char unused; } __lxml_releasing_proxy;
+        #define __lxml_begin_proxy_release(entry, proxy)  ((void) (entry), (void) (proxy))
+        #define __lxml_end_proxy_release(entry)  ((void) (entry))
+    #endif
+
     /* Return a new reference to the proxy of the node, or None.
-       Must be called under the proxy lock of the document.  In FT-Python, a proxy that is
-       being deallocated is not returned (and not resurrected).  It remains registered until
-       its release (which waits for the proxy lock) or until the caller replaces it. */
+       Must be called under the proxy lock of the document.  A proxy whose release has begun
+       is not returned (and not resurrected):  in FT-Python, PyUnstable_TryIncRef() fails for
+       it, with the GIL, its release lists it (see above).  It remains registered until its
+       release (which waits for the proxy lock) or until the caller replaces it. */
     static CYTHON_INLINE PyObject* _lx__getProxy(xmlNode *c_node) {
         PyObject *proxy = c_node ? (PyObject*) __lxml_load_ptr_relaxed(&c_node->_private) : NULL;
         if (proxy && proxy != (PyObject*) __LXML_PENDING_RELEASE) {
@@ -42,6 +83,10 @@ cdef extern from *:
                 return proxy;
             }
             proxy = Py_None;
+            #elif !defined(Py_GIL_DISABLED)
+            if (__lxml_is_releasing_proxy(proxy)) {
+                proxy = Py_None;
+            }
             #endif
         } else {
             proxy = Py_None;
@@ -115,6 +160,11 @@ cdef extern from *:
     void* load_ptr_relaxed "__lxml_load_ptr_relaxed" (void** ptr) noexcept nogil
     void store_ptr_relaxed "__lxml_store_ptr_relaxed" (void** ptr, void* value) noexcept nogil
     void* PENDING_RELEASE "__LXML_PENDING_RELEASE"
+    ctypedef struct releasing_proxy "__lxml_releasing_proxy":
+        pass
+    # (With the GIL held.)
+    void begin_proxy_release "__lxml_begin_proxy_release" (releasing_proxy* entry, cpython.object.PyObject* proxy) noexcept
+    void end_proxy_release "__lxml_end_proxy_release" (releasing_proxy* entry) noexcept
     void begin_doc_ref_read "__lxml_begin_doc_ref_read" (void* proxy) noexcept nogil
     void end_doc_ref_read "__lxml_end_doc_ref_read" (void* proxy) noexcept nogil
     void begin_doc_ref_change "__lxml_begin_doc_ref_change" (void* proxy) noexcept nogil

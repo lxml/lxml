@@ -1054,14 +1054,18 @@ cdef void _releaseProxyNode(_Element self) noexcept:
     cdef xmlNode* c_top = NULL
     cdef _Document doc
     cdef bint read_locked, is_registered, upgraded = False
+    cdef releasing_proxy releasing
     if load_ptr_relaxed(<void**> &self._c_node) is NULL:
         # Never registered, or replaced by another proxy (see _replaceUnusableProxy()).
         return
+    # From here on, getProxy() must not return (and resurrect) this proxy.
+    begin_proxy_release(&releasing, <cpython.object.PyObject*> self)
 
     while True:
         # Another thread may be moving the node to another document.
         doc = _documentOf(self)
         if doc is None:
+            end_proxy_release(&releasing)
             return
         # Looking at the tree needs a read lock.  Waiting for it here could deadlock, e.g. if
         # this thread holds it and a writer waits for it, so if a writer holds the lock or
@@ -1111,6 +1115,7 @@ cdef void _releaseProxyNode(_Element self) noexcept:
     elif is_registered:
         # The threads that hold the lock may have released it before they could see our node.
         doc._lock._process_pending_items_if_free()
+    end_proxy_release(&releasing)
 
 
 # Locking the document of an element.
