@@ -57,6 +57,22 @@ cdef extern from *:
         #define __lxml_store_dict_owner(ptr, value)  ((void) (*(ptr) = (value)))
         #define __lxml_GIL_GUARDS_DICT  1
     #endif
+
+    #ifndef LXML_THREAD_LOCAL
+        #if defined(_MSC_VER)
+            #define LXML_THREAD_LOCAL __declspec(thread)
+        #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+            #define LXML_THREAD_LOCAL _Thread_local
+        #else
+            #define LXML_THREAD_LOCAL __thread
+        #endif
+    #endif
+
+    /* The last of the names dicts that the current thread owns, which links to the one that it
+       took before (_ParserDictionary._outer_owned), or NULL. */
+    static LXML_THREAD_LOCAL void *__lxml_owned_dict = NULL;
+    #define __lxml_get_owned_dict()  (__lxml_owned_dict)
+    #define __lxml_set_owned_dict(names_dict)  ((void) (__lxml_owned_dict = (names_dict)))
     """
     ctypedef size_t dict_owner_id "uintptr_t"
     dict_owner_id load_dict_owner "__lxml_load_dict_owner" (
@@ -64,6 +80,8 @@ cdef extern from *:
     void store_dict_owner "__lxml_store_dict_owner" (
         dict_owner_id* ptr, dict_owner_id value) noexcept nogil
     const bint GIL_GUARDS_DICT "__lxml_GIL_GUARDS_DICT"
+    void* get_owned_dict "__lxml_get_owned_dict" () noexcept nogil
+    void set_owned_dict "__lxml_set_owned_dict" (void* names_dict) noexcept nogil
 
 
 cdef inline dict_owner_id _currentDictOwnerId() noexcept:
@@ -73,6 +91,10 @@ cdef inline dict_owner_id _currentDictOwnerId() noexcept:
 
 # With the GIL: the number of names dicts that threads own, see _ParserDictionary.
 cdef Py_ssize_t _owned_dict_count = 0
+
+# Set by use_global_python_log(): from then on, threads record the names dicts that they
+# own, which they release while a Python error log runs, see _pauseOwnedDicts().
+cdef dict_owner_id _record_owned_dicts = 0
 
 
 cdef inline python.PyObject* _pauseOwnedDict(context) noexcept:
@@ -91,6 +113,29 @@ cdef inline void _resumeOwnedDict(python.PyObject* names_dict) noexcept:
         (<_ParserDictionary> names_dict).lock_owned()
 
 
+cdef list _pauseOwnedDicts():
+    """Release the names dicts that this thread owns while it runs Python code that
+    may wait for other threads that use them: Python error logs, which can run during
+    any parser run or validation.  Threads record the dicts that they own once a thread
+    uses a Python error log.  Pass the result to _resumeOwnedDicts().
+    """
+    cdef list names_dicts = []
+    cdef void* names_dict = get_owned_dict()
+    while names_dict is not NULL:
+        names_dicts.append(<_ParserDictionary> names_dict)
+        names_dict = (<_ParserDictionary> names_dict)._outer_owned
+    for names_dict_object in names_dicts:
+        (<_ParserDictionary> names_dict_object).unlock_owned()
+    return names_dicts
+
+
+cdef int _resumeOwnedDicts(list names_dicts) except -1:
+    # Own them again in the order in which this thread took them.
+    for names_dict in reversed(names_dicts):
+        (<_ParserDictionary> names_dict).lock_owned()
+    return 0
+
+
 @cython.final
 @cython.internal
 cdef class _ParserDictionary:
@@ -104,7 +149,8 @@ cdef class _ParserDictionary:
     # - Parsing and other libxml2 code that runs without the GIL owns the dict while it
     #   runs (lock_owned()), and callbacks in the owning thread can use the dict without
     #   locking it again.  The parser releases it while resolvers and file-like objects
-    #   run, which may wait for other threads that use the dict.
+    #   run, which may wait for other threads that use the dict, and the owner releases
+    #   all dicts that it owns while a Python error log runs (_pauseOwnedDicts()).
     # - All other code locks the dict only around the libxml2 calls that look up or add
     #   names (lock()).  With the GIL, it only has to wait while another thread owns the
     #   dict, since the other users hold the GIL, and there is nothing to do while no
@@ -113,6 +159,8 @@ cdef class _ParserDictionary:
     cdef tree.xmlDict* _c_dict
     cdef cython.pymutex _lock
     cdef dict_owner_id _owner  # the thread that owns the dict + 1, or 0
+    cdef bint _recorded        # among the dicts that the owner records, see _pauseOwnedDicts()
+    cdef void* _outer_owned    # if recorded, the dict that the owner took before, or NULL
 
     def __cinit__(self):
         self._c_dict = tree.xmlDictCreate()
@@ -156,16 +204,37 @@ cdef class _ParserDictionary:
             return False
         self._lock.acquire()
         store_dict_owner(&self._owner, my_id)
+        if load_dict_owner(&_record_owned_dicts):
+            self._recorded = True
+            self._outer_owned = get_owned_dict()
+            set_owned_dict(<void*> self)
         if GIL_GUARDS_DICT:
             _owned_dict_count += 1
         return True
 
     cdef void unlock_owned(self) noexcept:
         global _owned_dict_count
+        if self._recorded:
+            self._forget_owned()
         if GIL_GUARDS_DICT:
             _owned_dict_count -= 1
         store_dict_owner(&self._owner, 0)
         self._lock.release()
+
+    @cython.final
+    cdef void _forget_owned(self) noexcept:
+        # Remove the dict from the recorded dicts of its owner (normally the last one).
+        cdef void* names_dict = get_owned_dict()
+        self._recorded = False
+        if names_dict is <void*> self:
+            set_owned_dict(self._outer_owned)
+        else:
+            while names_dict is not NULL:
+                if (<_ParserDictionary> names_dict)._outer_owned is <void*> self:
+                    (<_ParserDictionary> names_dict)._outer_owned = self._outer_owned
+                    break
+                names_dict = (<_ParserDictionary> names_dict)._outer_owned
+        self._outer_owned = NULL
 
     cdef bint pause_owned(self) noexcept:
         """Release the dict if this thread owns it, while its owner runs Python code

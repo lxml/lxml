@@ -217,6 +217,11 @@ cdef class _LogEntry:
         return funicode(self._c_path) if self._c_path is not NULL else None
 
 
+cdef inline bint _isPythonErrorLog(_BaseErrorLog log) noexcept:
+    # A PyErrorLog runs Python code.  (The default global error log is a _RotatingErrorLog.)
+    return type(log) is not _RotatingErrorLog and isinstance(log, PyErrorLog)
+
+
 cdef class _BaseErrorLog:
     cdef _LogEntry _first_error
     cdef readonly object last_error
@@ -243,6 +248,8 @@ cdef class _BaseErrorLog:
         is_error = error.level == xmlerror.XML_ERR_ERROR or \
                    error.level == xmlerror.XML_ERR_FATAL
         global_log = _getThreadErrorLog(GLOBAL_ERROR_LOG)
+        if _isPythonErrorLog(global_log):
+            return self._receiveWithPythonLog(global_log, entry, is_error)
         if global_log is not self:
             global_log.receive(entry)
             if is_error:
@@ -262,6 +269,8 @@ cdef class _BaseErrorLog:
         is_error = level == xmlerror.XML_ERR_ERROR or \
                    level == xmlerror.XML_ERR_FATAL
         global_log = _getThreadErrorLog(GLOBAL_ERROR_LOG)
+        if _isPythonErrorLog(global_log):
+            return self._receiveWithPythonLog(global_log, entry, is_error)
         if global_log is not self:
             global_log.receive(entry)
             if is_error:
@@ -269,6 +278,25 @@ cdef class _BaseErrorLog:
         self.receive(entry)
         if is_error:
             self.last_error = entry
+
+    @cython.final
+    cdef int _receiveWithPythonLog(self, _BaseErrorLog global_log, _LogEntry entry,
+                                   bint is_error) except -1:
+        # The global error log is a PyErrorLog, whose Python code may wait for other
+        # threads, which may wait for the names dicts that this thread owns while it
+        # parses or validates.
+        cdef list paused_dicts = _pauseOwnedDicts()
+        try:
+            if global_log is not self:
+                global_log.receive(entry)
+                if is_error:
+                    global_log.last_error = entry
+            self.receive(entry)
+            if is_error:
+                self.last_error = entry
+        finally:
+            _resumeOwnedDicts(paused_dicts)
+        return 0
 
     @cython.final
     cdef _buildParseException(self, exctype, default_message):
@@ -678,6 +706,8 @@ def use_global_python_log(PyErrorLog log not None):
     Since lxml 2.2, the global error log is local to a thread and this
     function will only set the global error log of the current thread.
     """
+    # The thread releases its names dicts while the log runs, see _pauseOwnedDicts().
+    store_dict_owner(&_record_owned_dicts, 1)
     _setThreadErrorLog(GLOBAL_ERROR_LOG, log)
 
 
