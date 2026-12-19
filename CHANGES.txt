@@ -50,6 +50,12 @@ Features added
   for the whole spinning phase of CPython's mutex (CPython issue gh-162421).
   Patch by Pierre-Yves Le Borgne.
 
+* In free-threaded Python, threads that create element proxies at the same time, e.g. while
+  they iterate over their own documents, no longer slow each other down.  They changed the
+  reference counts of the global element class lookup and of the extension types, which all
+  threads shared.  The extension types are static types again in free-threaded builds.
+  Patch by Pierre-Yves Le Borgne.
+
 * ``CDATA`` objects gained a string representation.
 
 * GH#633: The benchmark suite now uses ``pytest-benchmark``.

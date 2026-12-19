@@ -569,8 +569,24 @@ cdef object _python_class_lookup(state, _Document doc, tree.xmlNode* c_node):
 ################################################################################
 # Global setup
 
+cdef extern from *:
+    """
+    #ifdef Py_GIL_DISABLED
+        #define __lxml_load_int_relaxed(ptr)  _Py_atomic_load_int_relaxed(ptr)
+        #define __lxml_store_int_relaxed(ptr, value)  _Py_atomic_store_int_relaxed((ptr), (value))
+    #else
+        /* The GIL serialises the accesses. */
+        #define __lxml_load_int_relaxed(ptr)  (*(ptr))
+        #define __lxml_store_int_relaxed(ptr, value)  ((void) (*(ptr) = (value)))
+    #endif
+    """
+    int load_int_relaxed "__lxml_load_int_relaxed" (int* ptr) noexcept nogil
+    void store_int_relaxed "__lxml_store_int_relaxed" (int* ptr, int value) noexcept nogil
+
 cdef _element_class_lookup_function LOOKUP_ELEMENT_CLASS
 cdef object ELEMENT_CLASS_LOOKUP_STATE
+# Whether the global lookup is DEFAULT_ELEMENT_CLASS_LOOKUP (see _usesDefaultElementClasses()).
+cdef int _default_lookup_in_use = 0
 
 cdef void _setElementClassLookupFunction(
     _element_class_lookup_function function, object state):
@@ -582,9 +598,25 @@ cdef void _setElementClassLookupFunction(
     with cython.critical_section(DEFAULT_ELEMENT_CLASS_LOOKUP):
         ELEMENT_CLASS_LOOKUP_STATE = state
         LOOKUP_ELEMENT_CLASS = function
+        store_int_relaxed(&_default_lookup_in_use, state is DEFAULT_ELEMENT_CLASS_LOOKUP)
+
+
+cdef inline bint _usesDefaultElementClasses(_Document doc) noexcept:
+    """Return True if the document gets the default element classes, i.e. if neither the
+    global lookup nor its parser changed them.
+
+    Looking that up through the lookup objects would mean taking their lock and references,
+    which all threads that create element proxies contend for in free-threaded Python.
+    The global default lookup (DEFAULT_ELEMENT_CLASS_LOOKUP) uses the lookup of the parser,
+    and without one, the default classes.
+    """
+    return load_int_relaxed(&_default_lookup_in_use) and doc._parser._class_lookup is None
 
 
 cdef type _look_up_element_class(_Document doc, xmlNode* c_node):
+    if _usesDefaultElementClasses(doc):
+        return <type> _lookupDefaultElementClassesOnly(None, doc, c_node)
+
     with cython.critical_section(DEFAULT_ELEMENT_CLASS_LOOKUP):
         lookup_function = LOOKUP_ELEMENT_CLASS
         state = ELEMENT_CLASS_LOOKUP_STATE
