@@ -695,6 +695,54 @@ class ThreadingTestCase(HelperTestCase):
                 del el
         self._run_threads(10, testrun)
 
+    def test_concurrent_docinfo_and_dtd_validation(self):
+        # DTD validation replaces the DTD pointers of the document while it runs,
+        # so reading them through docinfo must wait for it.
+        dtd = self.etree.DTD(BytesIO(b'<!ELEMENT r (e)*><!ELEMENT e EMPTY>'))
+        tree = self.etree.ElementTree(self.etree.XML(
+            '<!DOCTYPE r SYSTEM "r.dtd"><r>' + '<e/>' * 1000 + '</r>'))
+        doctype = '<!DOCTYPE r SYSTEM "r.dtd">'
+        self.assertEqual(doctype, tree.docinfo.doctype)
+        validated = threading.Event()
+
+        def validate():
+            try:
+                for _ in range(100):
+                    self.assertTrue(dtd.validate(tree))
+            finally:
+                validated.set()
+
+        def read_doctype():
+            while not validated.is_set():
+                self.assertEqual(doctype, tree.docinfo.doctype)
+
+        self._run_threads(2, read_doctype, main_func=validate)
+
+    def test_concurrent_docinfo_changes_and_serialisation(self):
+        # Changing the DOCTYPE through docinfo creates or frees the internal subset of
+        # the document, which serialisation reads, so it must wait for serialisation.
+        tree = self.etree.ElementTree(self.etree.XML('<r>' + '<a/>' * 200 + '</r>'))
+        public_id = '-//X//Y//EN'
+        serialised = {self.etree.tostring(tree)}
+        tree.docinfo.public_id = public_id
+        serialised.add(self.etree.tostring(tree))
+        self.assertEqual(2, len(serialised))
+        changed = threading.Event()
+
+        def change_doctype():
+            try:
+                for _ in range(1000):
+                    tree.docinfo.clear()
+                    tree.docinfo.public_id = public_id
+            finally:
+                changed.set()
+
+        def serialise():
+            while not changed.is_set():
+                self.assertIn(self.etree.tostring(tree), serialised)
+
+        self._run_threads(3, serialise, main_func=change_doctype)
+
     @unittest.skipUnless(hasattr(os, 'mkfifo'), "needs os.mkfifo()")
     def test_parse_file_written_by_thread(self):
         # The parser releases the GIL while libxml2 waits for its input,

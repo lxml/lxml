@@ -121,6 +121,13 @@ Bugs fixed
   only its read lock, which could crash concurrent readers or validations.
   Patch by Pierre-Yves Le Borgne.
 
+* ``ElementTree.docinfo`` read and changed the DOCTYPE and the URL of the document without
+  the document lock.  Concurrent DTD validation could make it return a wrong DOCTYPE in
+  free-threaded Python, and ``docinfo.clear()`` or changing ``public_id``, ``system_url``
+  or ``URL`` while other threads serialised or read the document could make them fail or crash,
+  also with the GIL.
+  Patch by Pierre-Yves Le Borgne.
+
 * GH#541: Tag and attribute names passed into ``xmlfile.element()`` and ``htmlfile.element()``
   were not validated and could inject arbitrary markup into the output.
   Patches by Nayana-Naik73.
