@@ -99,6 +99,12 @@ _parse_doctype_declaration = re.compile(
     r'(?:\s+(\'[^\']*\'|"[^"]*"))?',
     re.IGNORECASE).match
 
+# An HTML parser ends a comment at the first "-->" or "--!>", and reads
+# "<!-->" and "<!--->" as empty comments.  BeautifulSoup's HTML parser may end
+# it only at "-->", so a comment string can continue past the point where the
+# comment is really over.
+_find_html_comment_end = re.compile(r'^-?>|--!?>').search
+
 
 class _PseudoTag:
     # Minimal imitation of BeautifulSoup.Tag
@@ -308,7 +314,15 @@ def _init_node_converters(makeelement):
 
     @converter(Comment)
     def convert_comment(bs_node, parent):
-        res = html.HtmlComment(bs_node)
+        # Only the text up to the end of the comment is comment content.  What
+        # follows is not, and serialising it inside the comment would turn it
+        # back into markup, so keep it as text after the comment instead.
+        match = _find_html_comment_end(bs_node)
+        if match is None:
+            res = html.HtmlComment(bs_node)
+        else:
+            res = html.HtmlComment(bs_node[:match.start()])
+            res.tail = bs_node[match.start():]
         if parent is not None:
             parent.append(res)
         return res
