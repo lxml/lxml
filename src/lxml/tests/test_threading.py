@@ -822,6 +822,42 @@ class ThreadingTestCase(HelperTestCase):
 
         self.assertEqual(['b'], self._run_during_parse(operation))
 
+    def test_iteration_without_tags_does_not_wait_for_parse(self):
+        # Iterating without tag names looks up no names, so it does not have to wait
+        # for a parse that owns the names dict of the document.
+        etree = self.etree
+        result = []
+
+        def iterate():
+            result.append((
+                [el.tag for el in doc.iter()],
+                [el.tag for el in doc],
+                [el.tag for el in doc.iter(etree.Element)],
+            ))
+
+        thread = threading.Thread(target=iterate)
+
+        class Target:
+            finished_during_parse = None
+
+            def start(self, tag, attrib):
+                if self.finished_during_parse is None:
+                    thread.start()
+                    # (The timeout only ends the wait if iterating waits for this parse.)
+                    thread.join(60)
+                    self.finished_during_parse = not thread.is_alive()
+
+            def close(self):
+                return self.finished_during_parse
+
+        parser = etree.XMLParser(target=Target())
+        doc = parser.makeelement('root')
+        etree.SubElement(doc, 'a')
+        finished_during_parse = etree.fromstring('<parsed><new/></parsed>', parser)
+        thread.join()
+        self.assertTrue(finished_during_parse)
+        self.assertEqual([(['root', 'a'], ['a'], ['root', 'a'])], result)
+
     def test_move_from_other_parser_waits_for_parse(self):
         def operation(parser, doc):
             other = self.etree.fromstring(

@@ -254,6 +254,9 @@ cdef class _MultiTagMatcher:
         Look up the tag names in the doc dict to enable string pointer comparisons.
         """
         cdef size_t dict_size
+        if not self._py_tags:
+            # No names to look up (only node types, or no tags at all).
+            return 0
         same_doc = doc is self._cached_doc
         if same_doc and self._all_tags_in_dict:
             # All tags were already found in the document dict => dict growth is irrelevant.
