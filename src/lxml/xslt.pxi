@@ -567,6 +567,15 @@ cdef class XSLT:
             transform_ctxt.dict = self._c_style.doc.dict
             tree.xmlDictReference(transform_ctxt.dict)
 
+        if c_doc is not input_doc._c_doc and xslt.xsltNeedElemSpaceHandling(transform_ctxt):
+            # libxslt starts the transformation by removing the whitespace that xsl:strip-space
+            # strips, which changes the child list of the temporary root element, whose children
+            # the input element shares.  Remove that whitespace before, as libxslt would, and let
+            # the input element take over the changed list before extension functions get to use
+            # it (LP#583249).
+            _stripRootElementSpace(transform_ctxt, c_doc)
+            _adoptFakeRootChildList(c_doc)
+
         xslt.xsltSetCtxtParseOptions(
             transform_ctxt, input_doc._parser._parse_options)
 
@@ -677,6 +686,24 @@ cdef class XSLT:
             c_result = xslt.xsltApplyStylesheetUser(
                 self._c_style, c_input_doc, params, NULL, NULL, transform_ctxt)
         return c_result
+
+
+cdef void _stripRootElementSpace(xslt.xsltTransformContext* c_ctxt, xmlDoc* c_doc) noexcept:
+    """Remove the whitespace-only text children of the root element if the stylesheet strips
+    whitespace in it, as xsltApplyStripSpaces() does.
+    """
+    cdef xmlNode* c_root = tree.xmlDocGetRootElement(c_doc)
+    cdef xmlNode* c_child
+    cdef xmlNode* c_next
+    if c_root is NULL or not xslt.xsltFindElemSpaceHandling(c_ctxt, c_root):
+        return
+    c_child = c_root.children
+    while c_child is not NULL:
+        c_next = c_child.next
+        if c_child.type == tree.XML_TEXT_NODE and xslt.xsltIsBlank(c_child.content):
+            tree.xmlUnlinkNode(c_child)
+            tree.xmlFreeNode(c_child)
+        c_child = c_next
 
 
 cdef _convert_xslt_parameters(xslt.xsltTransformContext* transform_ctxt,
