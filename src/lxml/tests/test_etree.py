@@ -2292,6 +2292,39 @@ class ETreeOnlyTestCase(HelperTestCase):
         self.assertEqual(el[0][0].tag, Entity)
         self.assertEqual(el[0][0].name, 'b')
 
+    def test_entity_append_to_other_document(self):
+        # The moved entity references find the entity declarations of their new document
+        # (here: none), not those of the old one, which gets freed.
+        parser = self.etree.XMLParser(resolve_entities=False)
+        root = self.etree.XML(
+            '<!DOCTYPE root [<!ENTITY e "text of e">]><root><x a="&e;">1&e;2</x></root>', parser)
+        x = root[0]
+        self.assertEqual('1text of e2', x.xpath('string()'))
+        self.assertEqual('text of e', x.get('a'))
+
+        target = self.etree.Element('target')
+        target.append(x)
+        del root
+        gc.collect()
+        self.assertEqual('12', x.xpath('string()'))
+        self.assertEqual('', x.get('a'))
+        self.assertEqual(b'<target><x a="&e;">1&e;2</x></target>', self.etree.tostring(target))
+
+    def test_entity_after_docinfo_clear(self):
+        # clear() frees the entity declarations of the internal DTD subset, so the
+        # entity references in the document no longer find them.
+        parser = self.etree.XMLParser(resolve_entities=False)
+        tree = self.etree.ElementTree(self.etree.XML(
+            '<!DOCTYPE root [<!ENTITY e "text of e">]><root><x a="&e;">1&e;2</x></root>', parser))
+        x = tree.getroot()[0]
+        self.assertEqual('1text of e2', x.xpath('string()'))
+        self.assertEqual('text of e', x.get('a'))
+
+        tree.docinfo.clear()
+        self.assertEqual('12', x.xpath('string()'))
+        self.assertEqual('', x.get('a'))
+        self.assertEqual(b'<root><x a="&e;">1&e;2</x></root>', self.etree.tostring(tree))
+
     def test_entity_values(self):
         Entity = self.etree.Entity
         self.assertEqual(Entity("test").text, '&test;')
