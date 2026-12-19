@@ -20,6 +20,32 @@ class TestRewriteLinks(unittest.TestCase):
                    .replace('"sheet', '"http://example.com/base/sheet') % (n, n)
                 for n in range(count)))
 
+    def test_iterlinks_style_text_import_spellings(self):
+        for css in ['@import "x.css";',
+                    "@import 'x.css';",
+                    '@IMPORT "x.css";',
+                    '@import  "x.css";',
+                    '@import\n"x.css";',
+                    '@import"x.css";']:
+            with self.subTest(css=css):
+                doc = html.fromstring(
+                    '<html><head><style>%s</style></head></html>' % css)
+                self.assertEqual(
+                    ['x.css'],
+                    [link for el, attr, link, pos in doc.iterlinks()])
+                doc.make_links_absolute('http://example.com/base/',
+                                        resolve_base_href=False)
+                self.assertEqual(
+                    css.replace('x.css', 'http://example.com/base/x.css'),
+                    doc.find('.//style').text)
+
+    def test_iterlinks_style_text_import_keyword_is_not_a_prefix(self):
+        for css in ['@imports "x.css";', '@important "x.css";']:
+            with self.subTest(css=css):
+                doc = html.fromstring(
+                    '<html><head><style>%s</style></head></html>' % css)
+                self.assertEqual([], list(doc.iterlinks()))
+
     def test_rewrite_links_style_text_unchanged_and_changed(self):
         doc = html.fromstring(
             '<html><head><style>a{b:url(keep)} c{d:url(x)} e{f:url(keep)} g{h:url(y)}'
