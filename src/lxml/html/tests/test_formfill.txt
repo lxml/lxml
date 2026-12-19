@@ -130,3 +130,22 @@ A single-valued ``<select>`` (without ``multiple``) gets the matching
         <option>green</option>
       </select>
     </form>
+
+When an option has no explicit value, surrounding whitespace in its text
+does not affect matching. Explicit values are matched as written::
+
+    >>> print(fill_form_html('''
+    ... <form>
+    ...   <select name="colour">
+    ...     <option selected>Red</option>
+    ...     <option> Green </option>
+    ...     <option value=" Green ">Dark green</option>
+    ...   </select>
+    ... </form>''', dict(colour="Green")))
+    <form>
+      <select name="colour">
+        <option>Red</option>
+        <option selected> Green </option>
+        <option value=" Green ">Dark green</option>
+      </select>
+    </form>
