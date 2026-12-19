@@ -98,6 +98,12 @@ Bugs fixed
   with ``IndexError``.  It is now kept as following sibling.
   Patch by cherith.
 
+* LP#1424232: Moving an element into a parent that declares one of its namespaces under another
+  prefix could serialise elements or attributes of the subtree into the wrong namespace.  They
+  could switch to a namespace declaration whose prefix an element of the subtree maps to another
+  namespace.
+  Patch by Pierre-Yves Le Borgne.
+
 * GH#565, GH#565: Several problems introduced by the ElementPath rewrite in 7.0a1 were fixed.
   Patch by Patrick Hintermayer.
 
