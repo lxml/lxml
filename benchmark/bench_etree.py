@@ -18,10 +18,74 @@ SERIAL_TREES = on_trees(2, 3, 4)
 SERIAL_VARIANTS = text_attribute_variants((1, 0), (2, 0), (1, 1))
 COPY_VARIANTS = text_attribute_variants((0, 0), (1, 0), (2, 0), (1, 1))
 
+WALK_DEPTH = 2000
+COMMENT_RUNS = 3000
+
 
 ############################################################
 # Reading elements
 ############################################################
+
+def _deep_walk_tree():
+    root = etree.Element('root')
+    node = root
+    for _ in range(WALK_DEPTH):
+        node = etree.SubElement(node, 'node')
+        node.text = TEXT
+    return root
+
+
+def _comment_run_tree():
+    root = etree.Element('root')
+    root.text = TEXT
+    for i in range(COMMENT_RUNS):
+        comment = etree.Comment('comment %d' % i)
+        comment.tail = TEXT
+        root.append(comment)
+    return root
+
+
+@pytest.fixture
+def deep_walk_tree():
+    "A deep tree with text at each level."
+    return _deep_walk_tree()
+
+
+@pytest.fixture
+def comment_run_tree():
+    "A root with many comment siblings and text tails."
+    return _comment_run_tree()
+
+
+def _consume_iterwalk(root, events):
+    for event, element in etree.iterwalk(root, events=events):
+        pass
+
+
+def _consume_itertext(root):
+    for text in root.itertext():
+        pass
+
+
+@pytest.mark.lxml_only
+def test_iterwalk_deep(benchmark, deep_walk_tree):
+    benchmark(_consume_iterwalk, deep_walk_tree, ('start', 'end'))
+
+
+@pytest.mark.lxml_only
+def test_iterwalk_comment_runs(benchmark, comment_run_tree):
+    benchmark(_consume_iterwalk, comment_run_tree, ('start', 'end', 'comment'))
+
+
+@pytest.mark.lxml_only
+def test_itertext_deep(benchmark, deep_walk_tree):
+    benchmark(_consume_itertext, deep_walk_tree)
+
+
+@pytest.mark.lxml_only
+def test_itertext_comment_runs(benchmark, comment_run_tree):
+    benchmark(_consume_itertext, comment_run_tree)
+
 
 @on_trees(4)
 def test_iter_children(benchmark, root):
@@ -181,6 +245,124 @@ def test_index_slice_neg(benchmark, root):
         for child in root[-100:-5]:
             root.index(child, start=-100, stop=-5)
     benchmark(run)
+
+
+############################################################
+# Walking down a deep tree
+############################################################
+
+# When lxml drops the proxy of an element, it looks for an ancestor that still
+# has a proxy and, if the tree has no document, checks the whole tree for
+# elements that still have a proxy.  A walk down a deep chain of elements drops
+# the proxy of each element behind it, so the cost of that check per element
+# adds up to a quadratic cost for the walk.  The largest depth makes that
+# visible and stays below the recursion limit of Python.  The smaller depths
+# show the cost for trees of a more usual size.
+#
+# The walk must start on a tree that is not attached to a document, and that
+# no proxy but the one of the start element refers to.  The walk frees the tree,
+# so every round needs a fresh one.
+DEEP_DEPTHS = (16, 64, 256, 2000)
+ON_DEPTHS = pytest.mark.parametrize("depth", DEEP_DEPTHS, ids=[f"depth{n}" for n in DEEP_DEPTHS])
+
+
+def _fresh_deep_chain(depth, with_leaves):
+    "Setup function for `run_mutating()` that provides a one-item list with the top of a detached chain."
+    def setup():
+        SubElement = etree.SubElement
+        root = etree.Element('root')
+        node = SubElement(root, 'node')
+        top = node
+        for _ in range(depth - 1):
+            if with_leaves:
+                SubElement(node, 'leaf')
+            node = SubElement(node, 'node')
+        root.remove(top)
+        # The list lets the benchmark drop the last reference to the top element.
+        return ([top],), {}
+    return setup
+
+
+@pytest.fixture
+def fresh_deep_chain(depth):
+    "Chain of `depth` elements that have one child each."
+    return _fresh_deep_chain(depth, with_leaves=False)
+
+
+@pytest.fixture
+def fresh_deep_chain_leaves(depth):
+    "Chain of `depth` elements that have a leaf and the next level as children."
+    return _fresh_deep_chain(depth, with_leaves=True)
+
+
+@ON_DEPTHS
+def test_deep_descend_first_child(depth, run_mutating, fresh_deep_chain):
+    def run(holder):
+        el = holder.pop()
+        for _ in range(depth - 1):
+            el = el[0]
+    run_mutating(run, fresh_deep_chain)
+
+
+@ON_DEPTHS
+def test_deep_iter(depth, run_mutating, fresh_deep_chain):
+    def run(holder):
+        for el in holder.pop().iter():
+            pass
+    run_mutating(run, fresh_deep_chain)
+
+
+@ON_DEPTHS
+def test_deep_descend_with_siblings(depth, run_mutating, fresh_deep_chain_leaves):
+    def run(holder):
+        el = holder.pop()
+        for _ in range(depth - 1):
+            leaf = el[0]
+            el = el[1]
+    run_mutating(run, fresh_deep_chain_leaves)
+
+
+############################################################
+# Dropping many siblings that have text and tail
+############################################################
+
+# drop_tag() and drop_tree() merge the text and tail of the dropped element into
+# the text of the parent or the tail of the previous sibling.  When the siblings
+# are dropped in document order, they all merge into the same text, so building
+# it as a new string for each drop makes the loop quadratic.  The count makes
+# that visible.
+#
+# Every round needs a fresh tree.  The setup also lists the children, so that
+# the loop does not measure that.
+DROP_SIBLINGS = 3000
+
+
+@pytest.fixture
+def fresh_siblings():
+    "Setup function for `run_mutating()` that provides a parent with text and the list of its children, which have text and tail."
+    source = '<root>start %s</root>' % ''.join(
+        '<child>text %d</child> tail %d ' % (i, i) for i in range(DROP_SIBLINGS))
+
+    def setup():
+        root = etree.fromstring(source)
+        return (root, list(root)), {}
+    return setup
+
+
+@pytest.mark.lxml_only
+def test_drop_tag_siblings(run_mutating, fresh_siblings):
+    def run(root, children):
+        for child in children:
+            child.drop_tag()
+    run_mutating(run, fresh_siblings)
+
+
+@pytest.mark.lxml_only
+def test_drop_tree_siblings(run_mutating, fresh_siblings):
+    def run(root, children):
+        for child in children:
+            child.drop_tree()
+    run_mutating(run, fresh_siblings)
 
 
 ############################################################
