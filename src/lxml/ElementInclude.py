@@ -51,7 +51,7 @@ form of custom URL resolvers.
 """
 
 from lxml import etree
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 from urllib.request import urlopen
 from pathlib import Path
 
@@ -116,6 +116,9 @@ def _lxml_default_loader(href, parse, encoding=None, parser=None):
         data = etree.parse(href, parser).getroot()
     else:
         if "://" in href:
+            if urlsplit(href).scheme != "file":
+                raise FatalIncludeError(
+                    "refusing to load %r as text over the network" % href)
             f = urlopen(href)
         else:
             f = open(href, 'rb')
