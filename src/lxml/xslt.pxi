@@ -689,8 +689,9 @@ cdef class XSLT:
 
 
 cdef void _stripRootElementSpace(xslt.xsltTransformContext* c_ctxt, xmlDoc* c_doc) noexcept:
-    # Remove the whitespace-only text children of the root element if the stylesheet strips
-    # whitespace in it, as xsltApplyStripSpaces() does.
+    """Remove the whitespace-only text children of the root element if the stylesheet strips
+    whitespace in it, as xsltApplyStripSpaces() does.
+    """
     cdef xmlNode* c_root = tree.xmlDocGetRootElement(c_doc)
     cdef xmlNode* c_child
     cdef xmlNode* c_next
