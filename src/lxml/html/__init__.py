@@ -77,7 +77,8 @@ _find_css_urls = re.compile(r'url\(('+'["][^"]*["]|'+"['][^']*[']|"+r'[^)]*)\)',
 _iter_css_imports = re.compile(r'@import "(.*?)"').finditer
 _label_xpath = etree.XPath("//label[@for=$id]|//x:label[@for=$id]",
                            namespaces={'x':XHTML_NAMESPACE})
-_archive_re = re.compile(r'[^ ]+')
+# The 'archive' attribute is a list of URIs separated by whitespace, not only by ' '.
+_archive_re = re.compile(r'[^ \t\n\r]+')
 # The lookbehind only allows the leftmost possible match start (string start, ';' or '=')
 # and re.S lets the URL extend to the end, so that the search cannot take quadratic time.
 _parse_meta_refresh_url = re.compile(
@@ -479,7 +480,10 @@ class HtmlMixin:
                             value = urljoin(codebase, value)
                         yield (el, attrib, value, 0)
                 if 'archive' in attribs:
-                    for match in _archive_re.finditer(el.get('archive')):
+                    # Report the URIs last to first, as documented, so that
+                    # replacing one does not move the positions of the others.
+                    matches = list(_archive_re.finditer(el.get('archive')))
+                    for match in reversed(matches):
                         value = match.group(0)
                         if codebase is not None:
                             value = urljoin(codebase, value)
@@ -561,9 +565,9 @@ class HtmlMixin:
             self.resolve_base_href()
 
         for (el, attr_name), links in groupby(self.iterlinks(), key=itemgetter(0, 1)):
-            if attr_name is None or attr_name == 'style':
-                # <style> text and "style" attribute: the links of one value
-                # are reported last to first.  Rebuild the value once,
+            if attr_name is None or attr_name in ('style', 'archive'):
+                # <style> text, "style" and "archive" attribute: the links of one
+                # value are reported last to first.  Rebuild the value once,
                 # instead of once per link.
                 value = el.text if attr_name is None else el.get(attr_name)
                 unprocessed_end = len(value)

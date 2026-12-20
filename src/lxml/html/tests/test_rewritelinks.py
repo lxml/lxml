@@ -73,6 +73,40 @@ class TestRewriteLinks(unittest.TestCase):
         self.assertEqual(doc.find('.//style').text, '')
         self.assertNotIn('style', doc.find('.//div').attrib)
 
+    def test_iterlinks_archive_uris_last_to_first(self):
+        doc = html.fromstring('<object archive="a.jar b.jar c.jar"></object>')
+        self.assertEqual(
+            [(link, pos) for el, attr, link, pos in doc.iterlinks()],
+            [('c.jar', 12), ('b.jar', 6), ('a.jar', 0)])
+
+    def test_iterlinks_archive_uris_split_on_whitespace(self):
+        doc = html.fromstring(
+            '<object archive="a.jar&#9;b.jar&#10;c.jar&#13;d.jar"></object>')
+        self.assertEqual(
+            [link for el, attr, link, pos in doc.iterlinks()],
+            ['d.jar', 'c.jar', 'b.jar', 'a.jar'])
+
+    def test_rewrite_links_archive_many_uris(self):
+        doc = html.fromstring(
+            '<object archive="first.jar second.jar third.jar"></object>')
+        doc.rewrite_links(lambda link: 'N' + link, resolve_base_href=False)
+        self.assertEqual(
+            doc.get('archive'), 'Nfirst.jar Nsecond.jar Nthird.jar')
+
+    def test_rewrite_links_none_removes_archive_attribute(self):
+        doc = html.fromstring('<object archive="a.jar b.jar c.jar"></object>')
+        doc.rewrite_links(
+            lambda link: None if link == 'b.jar' else 'N' + link,
+            resolve_base_href=False)
+        self.assertNotIn('archive', doc.attrib)
+
+    def test_make_links_absolute_archive_many_uris(self):
+        doc = html.fromstring('<object archive="a.jar b.jar"></object>')
+        doc.make_links_absolute('http://example.com/base/')
+        self.assertEqual(
+            doc.get('archive'),
+            'http://example.com/base/a.jar http://example.com/base/b.jar')
+
     def test_make_links_absolute_keeps_base_href_when_not_resolving_it(self):
         doc = html.fromstring(
             '<html><head><base href="http://cdn.example.net/x/"></head>'
