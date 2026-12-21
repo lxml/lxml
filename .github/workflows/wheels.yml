@@ -44,7 +44,6 @@ permissions: {}
 jobs:
   cache_libs:
     uses: ./.github/workflows/cache_libs.yml
-    secrets: inherit
 
   sdist:
     runs-on: ubuntu-24.04
@@ -109,6 +108,7 @@ jobs:
               cibuildwheel --print-build-identifiers --platform linux \
               | jq -nRc '{"only": inputs, "os": "ubuntu-24.04"}' \
               | sed -e '/aarch64\|armv7l/s|ubuntu-24.04|ubuntu-24.04-arm|' \
+              | sed -e '/riscv64/s|ubuntu-24.04|${{ github.repository == 'lxml/lxml' && 'ubuntu-24.04-riscv' || 'ubuntu-24.04' }}|' \
               && cibuildwheel --print-build-identifiers --platform macos \
               | jq -nRc '{"only": inputs, "os": "macos-latest"}' \
               && cibuildwheel --print-build-identifiers --platform windows  --archs AMD64,x86 \
@@ -149,16 +149,23 @@ jobs:
             libs/*.xz
             libs/*.gz
             libs/*.zip
-          key: libs-${{ runner.os }}-${{ contains(matrix.only, 'win32') && 'i686' || runner.arch }}-${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}-${{ env.LIBICONV_VERSION }}-${{ env.ZLIB_VERSION }}
+          key: libs-${{ runner.os }}-${{ contains(matrix.only, 'win32') && 'i686' || '' }}-${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}-${{ env.LIBICONV_VERSION }}-${{ env.ZLIB_VERSION }}
 
       - name: Set up QEMU
-        if: runner.os == 'Linux' && !(endsWith(matrix.platform, 'x86_64') || endsWith(matrix.platform, 'i686') || endsWith(matrix.platform, 'aarch64'))
+        if: >-
+          runner.os == 'Linux' && !(
+            endsWith(matrix.platform, 'x86_64') ||
+            endsWith(matrix.platform, 'i686') ||
+            endsWith(matrix.platform, 'aarch64') ||
+            endsWith(matrix.platform, 'armv7l') ||
+            (endsWith(matrix.platform, 'riscv64') && github.repository == 'lxml/lxml')
+          )
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: all
 
       - name: ccache
-        uses: hendrikmuhs/ccache-action@f09c25b45002a07be2955cbe52e8cee55643f89d # v1.2.24
+        uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         if: runner.os == 'Linux' || runner.os == 'macOS'
         with:
           max-size: 100M
@@ -235,6 +242,7 @@ jobs:
           - 'ubuntu-latest'
           - 'ubuntu-24.04'  # for emulated builds
           - 'ubuntu-24.04-arm'
+          - 'ubuntu-24.04-riscv'
           - 'windows-latest'
           - 'windows-11-arm'
           - 'macos-latest'
@@ -250,10 +258,10 @@ jobs:
             libs/*.xz
             libs/*.gz
             libs/*.zip
-          key: libs-${{ runner.os }}-${{ runner.arch }}-${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}
+          key: libs-${{ runner.os }}-${{ matrix.os == 'windows-latest' && 'i686' || '' }}-${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}-${{ env.LIBICONV_VERSION }}-${{ env.ZLIB_VERSION }}
 
       - name: Set up QEMU
-        if: runner.os == 'Linux' && !(endsWith(matrix.platform, 'x86_64') || endsWith(matrix.platform, 'i686') || endsWith(matrix.platform, 'aarch64'))
+        if: matrix.os == 'ubuntu-24.04'
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: all
@@ -266,7 +274,8 @@ jobs:
             ${{
                 matrix.os == 'ubuntu-latest' && 'cp312-*linux_i686 cp312-musllinux_x86_64' ||
                 matrix.os == 'ubuntu-24.04-arm' && 'cp312-*armv7l cp312-musllinux_aarch64' ||
-                matrix.os == 'ubuntu-24.04' && 'cp312-manylinux_ppc64le cp312-manylinux_riscv64' ||
+                matrix.os == 'ubuntu-24.04-riscv' && 'cp312-manylinux_riscv64' ||
+                matrix.os == 'ubuntu-24.04' && 'cp312-manylinux_ppc64le' ||
                 matrix.os == 'windows-latest' && 'cp312-*win32' ||
                 matrix.os == 'windows-11-arm' && 'cp312-*win_arm64' ||
                 matrix.os == 'macos-latest' && 'cp312-*macosx_x86_64' ||
@@ -328,7 +337,7 @@ jobs:
           exit ${RESULT_CODE}
 
       - name: Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         if: github.ref_type == 'tag'
         with:
           files: |

@@ -3,6 +3,8 @@ Test cases related to direct loading of external libxml2 documents
 """
 
 
+import os
+import subprocess
 import sys
 import unittest
 
@@ -11,15 +13,41 @@ from .common_imports import HelperTestCase, etree
 DOC_NAME = b'libxml2:xmlDoc'
 DESTRUCTOR_NAME = b'destructor:xmlFreeDoc'
 
+# Exit status of the test subprocess if lxml.etree does not export the
+# libxml2 functions that the test calls.  Failed tests exit with 1, crashes
+# with negative statuses (POSIX) or NTSTATUS codes like 0xC0000005 (Windows),
+# sanitizer reports with 1, 23, 66 or (older MemorySanitizers) 77.
+SKIPPED_EXIT_STATUS = 42
+
 
 class ExternalDocumentTestCase(HelperTestCase):
     def setUp(self):
         try:
-            import ctypes
             from ctypes import pythonapi
-            from ctypes.util import find_library
         except ImportError:
             raise unittest.SkipTest("ctypes support missing")
+
+    def test_external_document_adoption(self):
+        if os.environ.get('LXML_TEST_EXTERNAL_DOCUMENT_SUBPROCESS'):
+            self._test_external_document_adoption()
+            return
+
+        basedir = os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__)))))
+        env = os.environ.copy()
+        env['LXML_TEST_EXTERNAL_DOCUMENT_SUBPROCESS'] = '1'
+        result = subprocess.run(
+            [sys.executable, os.path.join(basedir, 'test.py'), '-q',
+             'lxml/tests/test_external_document.py'],
+            cwd=basedir, env=env, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, universal_newlines=True)
+        if result.returncode == SKIPPED_EXIT_STATUS:
+            self.skipTest("lxml.etree does not export libxml2's functions")
+        self.assertEqual(0, result.returncode, result.stdout)
+
+    def _test_external_document_adoption(self):
+        import ctypes
+        from ctypes import pythonapi
 
         def wrap(func, restype, *argtypes):
             func.restype = restype
@@ -50,11 +78,20 @@ class ExternalDocumentTestCase(HelperTestCase):
                                            ctypes.c_int, ctypes.py_object,
                                            ctypes.c_void_p)
         self.PyCapsule_Destructor = ctypes.CFUNCTYPE(None, ctypes.py_object)
-        libxml2 = ctypes.CDLL(find_library('xml2'))
+        libxml2 = ctypes.CDLL(etree.__file__)
+        if not (hasattr(libxml2, 'xmlReadMemory')
+                and hasattr(libxml2, 'xmlFreeDoc')):
+            # Static builds do not export libxml2's functions when linked with
+            # "-Wl,--exclude-libs,ALL", which the Python builds of
+            # python-build-standalone (e.g. uv's) use for extension modules.
+            # os._exit(), since unittest would report SystemExit as an error.
+            os._exit(SKIPPED_EXIT_STATUS)
         self.create_doc = wrap(libxml2.xmlReadMemory, ctypes.c_void_p,
                                ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p,
                                ctypes.c_char_p, ctypes.c_int)
         self.free_doc = wrap(libxml2.xmlFreeDoc, None, ctypes.c_void_p)
+
+        self._assert_external_document_adoption()
 
     def as_capsule(self, text, capsule_name=DOC_NAME):
         if not isinstance(text, bytes):
@@ -64,7 +101,7 @@ class ExternalDocumentTestCase(HelperTestCase):
         self.set_capsule_context(ans, DESTRUCTOR_NAME)
         return ans
 
-    def test_external_document_adoption(self):
+    def _assert_external_document_adoption(self):
         xml = '<r a="1">t</r>'
         self.assertRaises(TypeError, etree.adopt_external_document, None)
         capsule = self.as_capsule(xml)

@@ -25,6 +25,8 @@ cdef extern from "libxslt/xsltInternals.h" nogil:
     ctypedef struct xsltDocument:
         xmlDoc* doc
 
+    ctypedef struct xsltElemPreComp
+
     ctypedef struct xsltStylesheet:
         xmlChar* encoding
         xmlDoc* doc
@@ -51,16 +53,19 @@ cdef extern from "libxslt/xsltInternals.h" nogil:
     cdef xsltStylesheet* xsltParseStylesheetDoc(xmlDoc* doc)
     cdef int xsltParseStylesheetUser(xsltStylesheet* style, xmlDoc* doc)
     cdef void xsltFreeStylesheet(xsltStylesheet* sheet)
+    cdef int xsltIsBlank(xmlChar* str)
 
 cdef extern from "libxslt/imports.h" nogil:
     # actually defined in "etree_defs.h"
     cdef void LXML_GET_XSLT_ENCODING(const_xmlChar* result_var, xsltStylesheet* style)
+    cdef int xsltNeedElemSpaceHandling(xsltTransformContext* ctxt)
+    cdef int xsltFindElemSpaceHandling(xsltTransformContext* ctxt, xmlNode* node)
 
 cdef extern from "libxslt/extensions.h" nogil:
     ctypedef void (*xsltTransformFunction)(xsltTransformContext* ctxt,
                                            xmlNode* context_node,
                                            xmlNode* inst,
-                                           void* precomp_unused) noexcept
+                                           xsltElemPreComp* precomp_unused) noexcept
 
     cdef int xsltRegisterExtFunction(xsltTransformContext* ctxt,
                                      const_xmlChar* name,
@@ -124,10 +129,10 @@ cdef extern from "libxslt/xsltutils.h" nogil:
     cdef xmlGenericErrorFunc xsltGenericError
     cdef void *xsltGenericErrorContext
     cdef void xsltSetGenericErrorFunc(
-        void* ctxt, void (*handler)(void* ctxt, char* msg, ...) nogil)
+        void* ctxt, void (*handler)(void* ctxt, const char* msg, ...) nogil)
     cdef void xsltSetTransformErrorFunc(
         xsltTransformContext*, void* ctxt,
-        void (*handler)(void* ctxt, char* msg, ...) nogil)
+        void (*handler)(void* ctxt, const char* msg, ...) nogil)
     cdef void xsltTransformError(xsltTransformContext* ctxt,
                                  xsltStylesheet* style,
                                  xmlNode* node, char* msg, ...)

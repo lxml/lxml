@@ -392,7 +392,7 @@ cdef class XSLT:
         # make a copy of the document as stylesheet parsing modifies it
         doc.lock_read()
         try:
-            c_doc = _copyDocRoot(doc._c_doc, root_node._c_node)
+            c_doc = _copyDocRoot(doc._c_doc, root_node._c_node, doc)
         finally:
             doc.unlock_read()
 
@@ -531,27 +531,21 @@ cdef class XSLT:
         input_doc = _documentOrRaise(_input)
         root_node = _rootNodeOrRaise(_input)
 
-        cdef bint use_write_lock = self._context._extensions
-        if use_write_lock:
-            input_doc.lock_write()
-        else:
-            input_doc.lock_fakedoc()
+        # libxslt modifies the input document: it removes the whitespace that xsl:strip-space
+        # strips, unlinks the DOCTYPE from the children of the document, numbers the elements
+        # for XPath and keeps the ids of generate-id() and the key flags in the nodes.  Extension
+        # functions may also modify the documents that share the lock of the input document.
+        input_doc.lock_write()
         try:
-            c_doc = _fakeRootDoc(input_doc._c_doc, root_node._c_node)
+            c_doc = _fakeRootDoc(input_doc, root_node._c_node)
         except:
-            if use_write_lock:
-                input_doc.unlock_write()
-            else:
-                input_doc.unlock_fakedoc()
+            input_doc.unlock_write()
             raise
 
         transform_ctxt = xslt.xsltNewTransformContext(self._c_style, c_doc)
         if transform_ctxt is NULL:
             _destroyFakeDoc(input_doc._c_doc, c_doc)
-            if use_write_lock:
-                input_doc.unlock_write()
-            else:
-                input_doc.unlock_fakedoc()
+            input_doc.unlock_write()
             raise MemoryError()
 
         # using the stylesheet dict is safer than using a possibly
@@ -567,14 +561,20 @@ cdef class XSLT:
             if transform_ctxt.dict is NULL:
                 xslt.xsltFreeTransformContext(transform_ctxt)
                 _destroyFakeDoc(input_doc._c_doc, c_doc)
-                if use_write_lock:
-                    input_doc.unlock_write()
-                else:
-                    input_doc.unlock_fakedoc()
+                input_doc.unlock_write()
                 raise MemoryError()
         else:
             transform_ctxt.dict = self._c_style.doc.dict
             tree.xmlDictReference(transform_ctxt.dict)
+
+        if c_doc is not input_doc._c_doc and xslt.xsltNeedElemSpaceHandling(transform_ctxt):
+            # libxslt starts the transformation by removing the whitespace that xsl:strip-space
+            # strips, which changes the child list of the temporary root element, whose children
+            # the input element shares.  Remove that whitespace before, as libxslt would, and let
+            # the input element take over the changed list before extension functions get to use
+            # it (LP#583249).
+            _stripRootElementSpace(transform_ctxt, c_doc)
+            _adoptFakeRootChildList(c_doc)
 
         xslt.xsltSetCtxtParseOptions(
             transform_ctxt, input_doc._parser._parse_options)
@@ -615,10 +615,7 @@ cdef class XSLT:
             if context is not None:
                 context.free_context()
             _destroyFakeDoc(input_doc._c_doc, c_doc)
-            if use_write_lock:
-                input_doc.unlock_write()
-            else:
-                input_doc.unlock_fakedoc()
+            input_doc.unlock_write()
 
         try:
             if resolver_context is not None and resolver_context._has_raised():
@@ -656,11 +653,14 @@ cdef class XSLT:
         result_doc = _documentFactory(c_result, input_doc._parser)
         result_doc.initDict()
 
-        if self._c_style.doc.dict is not c_result.dict:
+        # With parameters, the transformation used a per-call sub-dict of the stylesheet dict
+        # (freed below) that also holds the names created at runtime.  Re-intern from it,
+        # which covers its parent dict as well.
+        if c_dict is not c_result.dict:
             with nogil:
-                if self._c_style.doc.dict is not c_result.dict:
+                if c_dict is not c_result.dict:
                     fixThreadDictNames(<xmlNode*>c_result,
-                                       self._c_style.doc.dict, c_result.dict)
+                                       c_dict, c_result.dict)
 
         if input_doc._c_doc.dict is not c_result.dict:
             input_doc.lock_read()
@@ -686,6 +686,24 @@ cdef class XSLT:
             c_result = xslt.xsltApplyStylesheetUser(
                 self._c_style, c_input_doc, params, NULL, NULL, transform_ctxt)
         return c_result
+
+
+cdef void _stripRootElementSpace(xslt.xsltTransformContext* c_ctxt, xmlDoc* c_doc) noexcept:
+    """Remove the whitespace-only text children of the root element if the stylesheet strips
+    whitespace in it, as xsltApplyStripSpaces() does.
+    """
+    cdef xmlNode* c_root = tree.xmlDocGetRootElement(c_doc)
+    cdef xmlNode* c_child
+    cdef xmlNode* c_next
+    if c_root is NULL or not xslt.xsltFindElemSpaceHandling(c_ctxt, c_root):
+        return
+    c_child = c_root.children
+    while c_child is not NULL:
+        c_next = c_child.next
+        if c_child.type == tree.XML_TEXT_NODE and xslt.xsltIsBlank(c_child.content):
+            tree.xmlUnlinkNode(c_child)
+            tree.xmlFreeNode(c_child)
+        c_child = c_next
 
 
 cdef _convert_xslt_parameters(xslt.xsltTransformContext* transform_ctxt,

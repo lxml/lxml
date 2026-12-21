@@ -44,6 +44,8 @@ import re
 
 from collections.abc import MutableMapping, MutableSet
 from functools import partial
+from itertools import groupby
+from operator import itemgetter
 from urllib.parse import urljoin
 
 from .. import etree
@@ -71,13 +73,21 @@ _forms_xpath = etree.XPath("descendant-or-self::form|descendant-or-self::x:form"
 _class_xpath = etree.XPath("descendant-or-self::*[@class and contains(concat(' ', normalize-space(@class), ' '), concat(' ', $class_name, ' '))]")
 _id_xpath = etree.XPath("descendant-or-self::*[@id=$id]")
 _collect_string_content = etree.XPath("string()", smart_strings=False)
-_iter_css_urls = re.compile(r'url\(('+'["][^"]*["]|'+"['][^']*[']|"+r'[^)]*)\)', re.I).finditer
+_find_css_urls = re.compile(r'url\(('+'["][^"]*["]|'+"['][^']*[']|"+r'[^)]*)\)', re.I).finditer
 _iter_css_imports = re.compile(r'@import "(.*?)"').finditer
 _label_xpath = etree.XPath("//label[@for=$id]|//x:label[@for=$id]",
                            namespaces={'x':XHTML_NAMESPACE})
 _archive_re = re.compile(r'[^ ]+')
+# The lookbehind only allows the leftmost possible match start (string start, ';' or '=')
+# and re.S lets the URL extend to the end, so that the search cannot take quadratic time.
 _parse_meta_refresh_url = re.compile(
-    r'[^;=]*;\s*(?:url\s*=\s*)?(?P<url>.*)$', re.I).search
+    r'(?<![^;=])[^;=]*;\s*(?:url\s*=\s*)?(?P<url>.*)$', re.I | re.S).search
+
+
+def _iter_css_urls(text):
+    # Every match ends with ')'.  Stop the search at the last one to avoid
+    # rescanning the rest of the text for each unterminated "url(" (quadratic time).
+    return _find_css_urls(text, 0, text.rfind(')') + 1)
 
 
 def _unquote_match(s, pos):
@@ -310,54 +320,6 @@ class HtmlMixin:
         if label is not None:
             del label.attrib['for']
 
-    def drop_tree(self):
-        """
-        Removes this element from the tree, including its children and
-        text.  The tail text is joined to the previous element or
-        parent.
-        """
-        parent = self.getparent()
-        assert parent is not None
-        if self.tail:
-            previous = self.getprevious()
-            if previous is None:
-                parent.text = (parent.text or '') + self.tail
-            else:
-                previous.tail = (previous.tail or '') + self.tail
-        parent.remove(self)
-
-    def drop_tag(self):
-        """
-        Remove the tag, but not its children or text.  The children and text
-        are merged into the parent.
-
-        Example::
-
-            >>> h = fragment_fromstring('<div>Hello <b>World!</b></div>')
-            >>> h.find('.//b').drop_tag()
-            >>> print(tostring(h, encoding='unicode'))
-            <div>Hello World!</div>
-        """
-        parent = self.getparent()
-        assert parent is not None
-        previous = self.getprevious()
-        if self.text and isinstance(self.tag, str):
-            # not a Comment, etc.
-            if previous is None:
-                parent.text = (parent.text or '') + self.text
-            else:
-                previous.tail = (previous.tail or '') + self.text
-        if self.tail:
-            if len(self):
-                last = self[-1]
-                last.tail = (last.tail or '') + self.tail
-            elif previous is None:
-                parent.text = (parent.text or '') + self.tail
-            else:
-                previous.tail = (previous.tail or '') + self.tail
-        index = parent.index(self)
-        parent[index:index+1] = self[:]
-
     def find_rel_links(self, rel):
         """
         Find any links like ``<a rel="{rel}">...</a>``; returns a list of elements.
@@ -438,7 +400,7 @@ class HtmlMixin:
                 raise TypeError(
                     "No base_url given, and the document has no base_url")
         if resolve_base_href:
-            self.resolve_base_href()
+            self.resolve_base_href(handle_failures=handle_failures)
 
         if handle_failures == 'ignore':
             def link_repl(href):
@@ -459,7 +421,7 @@ class HtmlMixin:
             raise ValueError(
                 "unexpected value for handle_failures: %r" % handle_failures)
 
-        self.rewrite_links(link_repl)
+        self.rewrite_links(link_repl, resolve_base_href=False)
 
     def resolve_base_href(self, handle_failures=None):
         """
@@ -523,9 +485,9 @@ class HtmlMixin:
                             value = urljoin(codebase, value)
                         yield (el, 'archive', value, match.start())
             else:
-                for attrib in link_attrs:
-                    if attrib in attribs:
-                        yield (el, attrib, attribs[attrib], 0)
+                for attr_name in attribs:
+                    if attr_name in link_attrs:
+                        yield (el, attr_name, attribs[attr_name], 0)
             if tag == 'meta':
                 http_equiv = attribs.get('http-equiv', '').lower()
                 if http_equiv == 'refresh':
@@ -598,28 +560,52 @@ class HtmlMixin:
         elif resolve_base_href:
             self.resolve_base_href()
 
-        for el, attrib, link, pos in self.iterlinks():
-            new_link = link_repl_func(link.strip())
-            if new_link == link:
-                continue
-            if new_link is None:
-                # Remove the attribute or element content
-                if attrib is None:
-                    el.text = ''
-                else:
-                    del el.attrib[attrib]
-                continue
-
-            if attrib is None:
-                new = el.text[:pos] + new_link + el.text[pos+len(link):]
-                el.text = new
+        for (el, attr_name), links in groupby(self.iterlinks(), key=itemgetter(0, 1)):
+            if attr_name is None or attr_name == 'style':
+                # <style> text and "style" attribute: the links of one value
+                # are reported last to first.  Rebuild the value once,
+                # instead of once per link.
+                value = el.text if attr_name is None else el.get(attr_name)
+                unprocessed_end = len(value)
+                chunks = []  # replacements and the text following them, reversed
+                removed = False
+                for _, _, link, pos in links:
+                    new_link = link_repl_func(link.strip())
+                    if new_link == link:
+                        continue
+                    if new_link is None:
+                        # Remove the attribute or element content
+                        removed = True
+                        if attr_name is None:
+                            el.text = ''
+                        else:
+                            del el.attrib[attr_name]
+                        break
+                    chunks.append(value[pos+len(link):unprocessed_end])
+                    chunks.append(new_link)
+                    unprocessed_end = pos
+                if chunks and not removed:
+                    new = value[:unprocessed_end] + ''.join(reversed(chunks))
+                    if attr_name is None:
+                        el.text = new
+                    else:
+                        el.set(attr_name, new)
             else:
-                cur = el.get(attrib)
-                if not pos and len(cur) == len(link):
-                    new = new_link  # most common case
-                else:
-                    new = cur[:pos] + new_link + cur[pos+len(link):]
-                el.set(attrib, new)
+                for _, _, link, pos in links:
+                    new_link = link_repl_func(link.strip())
+                    if new_link == link:
+                        continue
+                    if new_link is None:
+                        # Remove the attribute
+                        del el.attrib[attr_name]
+                        continue
+
+                    cur = el.get(attr_name)
+                    if not pos and len(cur) == len(link):
+                        new = new_link  # complete replacement, most common case
+                    else:
+                        new = cur[:pos] + new_link + cur[pos+len(link):]
+                    el.set(attr_name, new)
 
 
 class _MethodFunc:
@@ -815,6 +801,8 @@ def fragment_fromstring(html, create_parent=False, base_url=None,
         if not isinstance(create_parent, str):
             create_parent = 'div'
         new_root = Element(create_parent)
+        if base_url is not None:
+            new_root.getroottree().docinfo.URL = base_url
         if elements:
             if isinstance(elements[0], str):
                 new_root.text = elements[0]
@@ -1771,22 +1759,19 @@ def xhtml_to_html(xhtml):
         el.tag = el.tag[prefix_len:]
 
 
-# This isn't a general match, but it's a match for what libxml2
-# specifically serialises:
-__str_replace_meta_content_type = re.compile(
-    r'<meta http-equiv="Content-Type"[^>]*>').sub
-__bytes_replace_meta_content_type = re.compile(
-    br'<meta http-equiv="Content-Type"[^>]*>').sub
+# Sentinel for the deprecated include_meta_content_type option of tostring(),
+# so that passing it stays a no-op instead of becoming an error.
+_UNUSED = object()
 
 
-def tostring(doc, pretty_print=False, include_meta_content_type=False,
+def tostring(doc, pretty_print=False, include_meta_content_type=_UNUSED,
              encoding=None, method="html", with_tail=True, doctype=None):
     """Return an HTML string representation of the document.
 
-    Note: if include_meta_content_type is true this will create a
-    ``<meta http-equiv="Content-Type" ...>`` tag in the head;
-    regardless of the value of include_meta_content_type any existing
-    ``<meta http-equiv="Content-Type" ...>`` tag will be removed
+    Note: the ``include_meta_content_type`` option is deprecated and no
+    longer has an effect.  Existing ``<meta http-equiv="Content-Type" ...>``
+    tags are serialised like any other element, and none is generated.  Set
+    or remove them in the tree before serialising if you need to.
 
     The ``encoding`` argument controls the output encoding (defaults to
     ASCII, with &#...; character references for any characters outside
@@ -1842,15 +1827,16 @@ def tostring(doc, pretty_print=False, include_meta_content_type=False,
         <!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd">
         <html><body><p>Hello<br>world!</p></body></html>
     """
-    html = etree.tostring(doc, method=method, pretty_print=pretty_print,
+    if include_meta_content_type is not _UNUSED:
+        import warnings
+        warnings.warn(
+            "The 'include_meta_content_type' option of lxml.html.tostring() no longer has "
+            "any effect and will eventually be removed.  Content-Type meta tags in the tree "
+            "are now serialised like any other element.",
+            DeprecationWarning, stacklevel=2)
+    return etree.tostring(doc, method=method, pretty_print=pretty_print,
                           encoding=encoding, with_tail=with_tail,
                           doctype=doctype)
-    if method == 'html' and not include_meta_content_type:
-        if isinstance(html, str):
-            html = __str_replace_meta_content_type('', html)
-        else:
-            html = __bytes_replace_meta_content_type(b'', html)
-    return html
 
 
 tostring.__doc__ = __fix_docstring(tostring.__doc__)
