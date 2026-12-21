@@ -813,15 +813,15 @@ cdef class _XSLTResultTree(_ElementTree):
         if writer is None:
             with nogil:
                 r = xslt.xsltSaveResultTo(c_buffer, doc._c_doc, self._xslt._c_style)
-                rclose = tree.xmlOutputBufferClose(c_buffer)
+                rclose = _closeOutputBuffer(c_buffer)
         else:
             r = xslt.xsltSaveResultTo(c_buffer, doc._c_doc, self._xslt._c_style)
-            rclose = tree.xmlOutputBufferClose(c_buffer)
+            rclose = _closeOutputBuffer(c_buffer)
         doc.unlock_read()
 
         if writer is not None:
             writer._exc_context._raise_if_stored()
-        if r < 0 or rclose == -1:
+        if r < 0 or rclose != xmlerror.XML_ERR_OK:
             python.PyErr_SetFromErrno(IOError)  # raises IOError
 
     cdef _Document _get_result_doc(self):
