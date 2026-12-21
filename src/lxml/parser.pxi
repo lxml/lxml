@@ -643,8 +643,11 @@ cdef xmlerror.xmlParserErrors _local_resource_loader_internal(
     # see if the thread state object has an implied context.
     if c_context is NULL or c_context._private is NULL:
         context = __GLOBAL_PARSER_CONTEXT.findImpliedContext()
-    else:
+    elif <size_t> c_context._private in _parser_context_addresses:
         context = <_ResolverContext> c_context._private
+    else:
+        # The parser context of another libxml2 user, see _parser_context_addresses.
+        context = None
 
     if context is not None:
         try:
@@ -748,6 +751,12 @@ cdef int _resolve_doc_ref(
 cdef xmlparser.xmlExternalEntityLoader __DEFAULT_ENTITY_LOADER
 __DEFAULT_ENTITY_LOADER = xmlparser.xmlGetExternalEntityLoader()
 
+# The addresses of the _ParserContext objects that are connected to a libxml2 parser context
+# (in its '_private' field).  While lxml's entity loader is installed globally, other libxml2
+# users in the process call it as well, with their own parser contexts, in which '_private' may
+# point to their own data, e.g. an xmlTextReader (LP#911039).
+cdef set _parser_context_addresses = set()
+
 
 cdef cython.pymutex _doc_loader_config_lock
 
@@ -812,6 +821,10 @@ cdef class _ParserContext(_ResolverContext):
 
     def __dealloc__(self):
         if self._c_ctxt is not NULL:
+            try:
+                _parser_context_addresses.discard(<size_t> <void*> self)
+            except:
+                pass  # only possible for a lack of memory or at interpreter shutdown
             if <void*>self._validator is not NULL and self._validator is not None:
                 # If the parser was not closed correctly (e.g. interrupted iterparse()),
                 # and the schema validator wasn't freed and cleaned up yet, the libxml2 SAX
@@ -926,6 +939,7 @@ cdef _initParserContext(_ParserContext context,
     _initResolverContext(context, resolvers)
     if c_ctxt is not NULL:
         context._initParserContext(c_ctxt)
+        _parser_context_addresses.add(<size_t> <void*> context)
 
 cdef void _forwardParserError(xmlparser.xmlParserCtxt* _parser_context, const xmlerror.xmlError* error) noexcept with gil:
     """

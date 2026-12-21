@@ -80,6 +80,12 @@ Bugs fixed
 
 * LP#2164984: Returning non-element types from a parser target in ``XMLDTDID()`` could crash.
 
+* LP#911039: Other libxml2 users in the process could crash lxml when they loaded a DTD or
+  external entity while lxml's entity loader was installed globally, e.g. during an XSLT
+  transformation, if their parser context kept their own data in its ``_private`` field,
+  as an ``xmlTextReader`` does.
+  Patch by Pierre-Yves Le Borgne.
+
 * LP#2175575: In free-threaded Python, the ID dictionaries of ``parseid()`` and ``XMLDTDID()``
   read the ID table of the document without its lock, which could crash while other threads
   changed IDs.  Their first concurrent ``keys()``, ``items()`` or ``len()`` calls, and the first
