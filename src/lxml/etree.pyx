@@ -3281,19 +3281,23 @@ cdef class _Attrib:
             doc.unlock_write()
 
     def pop(self, key, *default):
+        cdef xmlAttr* c_attr
         if len(default) > 1:
             raise TypeError, f"pop expected at most 2 arguments, got {len(default)+1}"
         _assertValidNode(self._element)
         doc = self._element._doc
         doc.lock_write()
         try:
-            result = _getAttributeValue(self._element, key, None)
-            if result is None:
+            ns, tag = _getNsTag(key)
+            c_href = <const_xmlChar*>NULL if ns is None else _xcstr(ns)
+            c_attr = _getAttributeNodeFromNsName(self._element._c_node, c_href, _xcstr(tag))
+            if c_attr is NULL:
                 if not default:
                     raise KeyError, key
                 result = default[0]
             else:
-                _delAttribute(self._element, key)
+                result = _attributeValueFromNsName(self._element._c_node, c_href, _xcstr(tag))
+                tree.xmlRemoveProp(c_attr)
         finally:
             doc.unlock_write()
         return result

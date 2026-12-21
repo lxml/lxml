@@ -105,6 +105,11 @@ Bugs fixed
   so that entities declared in it were undefined and libxml2 2.14 rejected the entity declarations.
   Patch by Marco Heite.
 
+* Deleting an attribute that the element does not have, but for which the DTD declares a default
+  value, with ``del element.attrib[name]`` or ``element.attrib.pop(name)``, read invalid memory
+  instead of raising ``KeyError``.
+  Patch by Pierre-Yves Le Borgne.
+
 * GH#638: The soupparser resolved character references again although BeautifulSoup
   had already resolved them.  Text and attribute values that contained an escaped reference
   lost one level of escaping, and inside ``<style>`` and ``<script>``, where references are not
