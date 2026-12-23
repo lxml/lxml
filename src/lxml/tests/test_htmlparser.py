@@ -792,9 +792,48 @@ class HtmlParserTestCase(HelperTestCase):
         """
 
 
+class HTMLPullParserTextLimitTestCase(HelperTestCase):
+    """HTML pull parser test cases for the text length limit.
+
+    With huge_tree=False (the default), the documented maximum text
+    node length of 10,000,000 must hold when a document is fed to
+    HTMLPullParser in a single feed() call, matching the XML parser
+    paths.  huge_tree=True must keep delivering without a limit.
+    """
+    etree = etree
+
+    def _feed_single(self, text_length, huge_tree=False):
+        parser = self.etree.HTMLPullParser(huge_tree=huge_tree)
+        parser.feed(
+            b"<html><body><p>" + b"A" * text_length + b"</p></body></html>")
+        return parser.close()
+
+    def _total_text(self, root):
+        return sum(len(text) for text in root.itertext())
+
+    def test_single_feed_text_node_at_limit(self):
+        root = self._feed_single(10_000_000)
+        self.assertEqual(10_000_000, self._total_text(root))
+
+    def test_single_feed_text_node_one_over_limit(self):
+        with self.assertRaises(self.etree.XMLSyntaxError) as cm:
+            self._feed_single(10_000_001)
+        self.assertTrue("Text node too long" in str(cm.exception))
+
+    def test_single_feed_text_node_over_limit(self):
+        with self.assertRaises(self.etree.XMLSyntaxError) as cm:
+            self._feed_single(21_000_000)
+        self.assertTrue("Text node too long" in str(cm.exception))
+
+    def test_single_feed_text_node_huge_tree(self):
+        root = self._feed_single(21_000_000, huge_tree=True)
+        self.assertEqual(21_000_000, self._total_text(root))
+
+
 def test_suite():
     suite = unittest.TestSuite()
-    suite.addTests([unittest.defaultTestLoader.loadTestsFromTestCase(HtmlParserTestCase)])
+    suite.addTests([unittest.defaultTestLoader.loadTestsFromTestCase(HtmlParserTestCase),
+                    unittest.defaultTestLoader.loadTestsFromTestCase(HTMLPullParserTextLimitTestCase)])
     return suite
 
 
