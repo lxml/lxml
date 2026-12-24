@@ -1585,19 +1585,21 @@ cdef class _IncrementalFileWriter:
                 if not attr_name_is_valid(_xcstr(name)):
                     raise _buildWriterNameInvalidException(name, c_method, "attribute")
                 attributes.append((ns, name, _utf8(value)))
-        reversed_nsmap = {}
+        nsmap_utf = {}
         if nsmap:
             for prefix, ns in nsmap.items():
-                if prefix is not None:
+                if prefix is None:
+                    prefix = b''  # empty bytes rather than None to allow sorting
+                else:
                     prefix = _utf8(prefix)
                     if not _prefixNameIsValid(prefix):
                         raise _buildPrefixInvalidError(prefix)
-                reversed_nsmap[_utf8(ns)] = prefix
+                nsmap_utf[prefix] = _utf8(ns)
         ns, name = _getNsTag(tag)
         if not name_is_valid(_xcstr(name)):
             raise _buildWriterNameInvalidException(name, c_method, "tag")
 
-        return _FileWriterElement(self, (ns, name, attributes, reversed_nsmap), c_method)
+        return _FileWriterElement(self, (ns, name, attributes, nsmap_utf), c_method)
 
     cdef _write_qname(self, bytes name, bytes prefix):
         if prefix:  # empty bytes for no prefix (not None to allow sorting)
@@ -1609,29 +1611,33 @@ cdef class _IncrementalFileWriter:
         if self._status > WRITER_IN_ELEMENT:
             raise LxmlSyntaxError("cannot append trailing element to complete XML document")
         ns, name, attributes, nsmap = element_config
-        flat_namespace_map, new_namespaces = self._collect_namespaces(nsmap)
-        prefix = self._find_prefix(ns, flat_namespace_map, new_namespaces)
+        flat_namespace_map, ns_scope, new_namespaces = self._collect_namespaces(nsmap, attributes)
+        prefix = self._find_prefix(
+            ns, flat_namespace_map, ns_scope, new_namespaces, is_attribute=False)
         tree.xmlOutputBufferWrite(self._c_out, 1, '<')
         self._write_qname(name, prefix)
 
         self._write_attributes_and_namespaces(
-            attributes, flat_namespace_map, new_namespaces)
+            attributes, flat_namespace_map, ns_scope, new_namespaces)
 
         tree.xmlOutputBufferWrite(self._c_out, 1, '>')
         if not self._buffered:
             tree.xmlOutputBufferFlush(self._c_out)
         self._handle_error(self._c_out.error)
 
-        self._element_stack.append((ns, name, prefix, flat_namespace_map))
+        self._element_stack.append((ns, name, prefix, flat_namespace_map, ns_scope))
         self._status = WRITER_IN_ELEMENT
 
     cdef _write_attributes_and_namespaces(self, list attributes,
                                           dict flat_namespace_map,
+                                          dict ns_scope,
                                           list new_namespaces):
         if attributes:
             # _find_prefix() may append to new_namespaces => build them first
             attributes = [
-                (self._find_prefix(ns, flat_namespace_map, new_namespaces), name, value)
+                (self._find_prefix(
+                    ns, flat_namespace_map, ns_scope, new_namespaces, is_attribute=True),
+                 name, value)
                 for ns, name, value in attributes ]
         if new_namespaces:
             new_namespaces.sort()
@@ -1672,39 +1678,61 @@ cdef class _IncrementalFileWriter:
                 tree.xmlOutputBufferFlush(self._c_out)
             self._handle_error(self._c_out.error)
 
-    cdef _find_prefix(self, bytes href, dict flat_namespaces_map, list new_namespaces):
+    cdef _find_prefix(self, bytes href, dict flat_namespaces_map, dict ns_scope,
+                      list new_namespaces, bint is_attribute):
+        cdef bytes prefix, ns
         if href is None:
             return None
-        if href in flat_namespaces_map:
-            return flat_namespaces_map[href]
-        # need to create a new prefix
-        prefixes = flat_namespaces_map.values()
-        i = 0
-        while True:
-            prefix = _utf8('ns%d' % i)
-            if prefix not in prefixes:
-                new_namespaces.append((b'xmlns', prefix, href))
-                flat_namespaces_map[href] = prefix
+        # Nested elements can redefine a prefix => only use it if it still refers to this namespace.
+        # Attributes need a 'real' prefix because the default namespace does not apply to them.
+        prefix = flat_namespaces_map.get(href)
+        if ns_scope.get(prefix) == href and (prefix or not is_attribute):
+            return prefix
+        for prefix, ns in ns_scope.items():
+            if ns == href and (prefix or not is_attribute):
                 return prefix
+        # need to create a new prefix
+        with cython.critical_section(_DEFAULT_NAMESPACE_PREFIXES):
+            prefix = _DEFAULT_NAMESPACE_PREFIXES.get(href)
+        i = 0
+        while prefix is None or prefix in ns_scope:
+            prefix = _utf8('ns%d' % i)
             i += 1
+        new_namespaces.append((b'xmlns', prefix, href))
+        ns_scope[prefix] = href
+        flat_namespaces_map.setdefault(href, prefix)
+        return prefix
 
-    cdef _collect_namespaces(self, dict nsmap):
+    cdef _collect_namespaces(self, dict nsmap, list attributes):
+        cdef bytes ns, name
+        cdef dict flat_namespaces_map  # namespace => preferred prefix
+        cdef dict ns_scope  # prefix => namespace
         new_namespaces = []
-        flat_namespaces_map = {}
-        for ns, prefix in nsmap.iteritems():
-            flat_namespaces_map[ns] = prefix
-            if prefix is None:
-                # use empty bytes rather than None to allow sorting
-                new_namespaces.append((b'', b'xmlns', ns))
-            else:
-                new_namespaces.append((b'xmlns', prefix, ns))
-        # merge in flat namespace map of parent
         if self._element_stack:
-            for ns, prefix in (<dict>self._element_stack[-1][-1]).iteritems():
-                if flat_namespaces_map.get(ns) is None:
+            _, _, _, flat_namespaces_map, ns_scope = self._element_stack[-1]
+            flat_namespaces_map = flat_namespaces_map.copy()
+            ns_scope = ns_scope.copy()
+        else:
+            flat_namespaces_map = {}
+            ns_scope = {b'xml': b'http://www.w3.org/XML/1998/namespace'}
+        if nsmap:
+            ns_scope.update(nsmap)
+            new_prefixes = {}
+            for prefix, ns in nsmap.items():
+                new_prefixes[ns] = prefix
+                if not prefix:
+                    new_namespaces.append((b'', b'xmlns', ns))
+                else:
+                    new_namespaces.append((b'xmlns', prefix, ns))
+            for ns, prefix in new_prefixes.items():
+                if prefix or not flat_namespaces_map.get(ns):
                     # unknown or empty prefix => prefer a 'real' prefix
                     flat_namespaces_map[ns] = prefix
-        return flat_namespaces_map, new_namespaces
+        for ns, name, value in attributes:
+            if ns is None and (name == b'xmlns' or name.startswith(b'xmlns:')):
+                # literal namespace declaration
+                ns_scope[name[6:]] = value
+        return flat_namespaces_map, ns_scope, new_namespaces
 
     def write(self, *args, bint with_tail=True, bint pretty_print=False, method=None):
         """write(self, *args, with_tail=True, pretty_print=False, method=None)
@@ -1726,7 +1754,7 @@ cdef class _IncrementalFileWriter:
                 if not bstring:
                     continue
 
-                ns, name, _, _ = self._element_stack[-1]
+                ns, name, _, _, _ = self._element_stack[-1]
                 if (c_method == OUTPUT_METHOD_HTML and
                         ns in (None, b'http://www.w3.org/1999/xhtml') and
                         name in (b'script', b'style')):
