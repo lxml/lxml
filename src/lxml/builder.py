@@ -172,9 +172,35 @@ class ElementMaker:
                 last_child.tail = (last_child.tail or "") + item
 
         def add_cdata(elem, cdata):
-            if elem.text:
-                raise ValueError("Can't add a CDATA section. Element already has some text: %r" % elem.text)
-            elem.text = cdata
+            def joined_text(text):
+                # CDATA objects do not expose their text, so read it back
+                # from a throw-away element.
+                probe = elem.makeelement(elem.tag, {})
+                probe.text = cdata
+                if not probe.text:
+                    return None
+                joined = text + probe.text
+                try:
+                    return type(cdata)(joined)
+                except ValueError:
+                    # The joined text contains ']]>', which cannot be
+                    # held in a CDATA section; keep it as plain text.
+                    return joined
+
+            if len(elem):
+                last_child = elem[-1]
+                if last_child.tail:
+                    joined = joined_text(last_child.tail)
+                    if joined is not None:
+                        last_child.tail = joined
+                else:
+                    last_child.tail = cdata
+            elif elem.text:
+                joined = joined_text(elem.text)
+                if joined is not None:
+                    elem.text = joined
+            else:
+                elem.text = cdata
 
         if str not in typemap:
             typemap[str] = add_text
