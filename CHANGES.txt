@@ -58,6 +58,12 @@ Features added
 Bugs fixed
 ----------
 
+* The element factory in ``lxml.builder`` (and thus ``lxml.html.builder``) moved a
+  CDATA section that followed a child element in front of that child, and silently
+  overwrote an empty CDATA section with a following one.  CDATA sections now keep
+  their position after the last child, like text does, and adding one where text
+  already exists raises ``ValueError`` as before.
+
 * GH#546: Usage in PyPy crashed since lxml 7.0a1.
   It now works correctly in PyPy 3.11 and 3.12.
   Patches by Matti Picus.
