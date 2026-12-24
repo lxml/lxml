@@ -1273,7 +1273,7 @@ cdef class _BaseParser:
             pctxt.sax.cdataBlock = NULL
         if not self._flags.resolve_external_entities:
             pctxt.sax.getEntity = _getInternalEntityOnly
-            pctxt.sax.getParameterEntity = NULL  # Disable parameter entities completely.
+            pctxt.sax.getParameterEntity = _getInternalParameterEntityOnly
 
     cdef int _registerHtmlErrorHandler(self, xmlparser.xmlParserCtxt* c_ctxt) except -1:
         cdef xmlparser.xmlSAXHandler* sax = c_ctxt.sax
@@ -1625,6 +1625,17 @@ cdef tree.xmlEntity* _getInternalEntityOnly(void* ctxt, const_xmlChar* name) noe
     c_ctxt.wellFormed = 0
     c_ctxt.disableSAX = 1
     # The entity was looked up and does not need to be freed.
+    return NULL
+
+
+cdef tree.xmlEntity* _getInternalParameterEntityOnly(void* ctxt, const_xmlChar* name) noexcept nogil:
+    """
+    Callback function to hide external parameter entities when external entity loading is disabled.
+    """
+    cdef tree.xmlEntity* entity = xmlparser.xmlSAX2GetParameterEntity(ctxt, name)
+    if entity and entity.etype == tree.xmlEntityType.XML_INTERNAL_PARAMETER_ENTITY:
+        return entity
+    # libxml2 reports entities that it cannot find as undefined and does not load them.
     return NULL
 
 
