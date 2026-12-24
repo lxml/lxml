@@ -172,9 +172,15 @@ class ElementMaker:
                 last_child.tail = (last_child.tail or "") + item
 
         def add_cdata(elem, cdata):
-            if elem.text:
+            if len(elem):
+                last_child = elem[-1]
+                if last_child.tail is not None:
+                    raise ValueError("Can't add a CDATA section. Element already has some text: %r" % last_child.tail)
+                last_child.tail = cdata
+            elif elem.text is not None:
                 raise ValueError("Can't add a CDATA section. Element already has some text: %r" % elem.text)
-            elem.text = cdata
+            else:
+                elem.text = cdata
 
         if str not in typemap:
             typemap[str] = add_text
