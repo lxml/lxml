@@ -45,6 +45,19 @@ class BuilderTestCase(HelperTestCase):
     def test_cdata_after_strings(self):
         self.assertRaises(ValueError, E.b, 'Hello', 'World', etree.CDATA('!'))
 
+    def test_cdata_after_child(self):
+        wrapped = E.tag(E.sub('x'), etree.CDATA('hello'))
+        self.assertEqual(b'<tag><sub>x</sub><![CDATA[hello]]></tag>',
+                         etree.tostring(wrapped))
+
+    def test_cdata_after_child_tail(self):
+        self.assertRaises(ValueError, E.tag, E.sub('x'), 'tail',
+                          etree.CDATA('hello'))
+
+    def test_cdata_after_empty_cdata(self):
+        self.assertRaises(ValueError, E.tag, etree.CDATA(''),
+                          etree.CDATA('hello'))
+
     def test_html_builder(self):
         html = HE.html(
             HE.head(HE.title("H-T-M-L!")),
