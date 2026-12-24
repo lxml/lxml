@@ -171,7 +171,7 @@ def include(elem, loader=None, base_url=None,
             base_url = tree.docinfo.URL
     elif hasattr(elem, 'getroot'):
         elem = elem.getroot()
-    _include(elem, loader, base_url, max_depth)
+    return _include(elem, loader, base_url, max_depth)
 
 
 def _include(elem, loader=None, base_url=None,
@@ -199,7 +199,11 @@ def _include(elem, loader=None, base_url=None,
                     base_url = url_path.as_uri()
 
             # process xinclude directive
-            href = urljoin(base_url, e.get("href"))
+            href = e.get("href")
+            if href is None:
+                raise FatalIncludeError(
+                    "xi:include element is missing the 'href' attribute")
+            href = urljoin(base_url, href)
             parse = e.get("parse", "xml")
             parent = e.getparent()
             if parse == "xml":
@@ -229,9 +233,9 @@ def _include(elem, loader=None, base_url=None,
                         )
                 predecessor = e.getprevious()
                 if predecessor is not None:
-                    predecessor.tail = (predecessor.tail or "") + text
+                    predecessor.tail = (predecessor.tail or "") + text + (e.tail or "")
                 elif parent is None:
-                    return text # replaced the root node!
+                    return text + (e.tail or "") # replaced the root node!
                 else:
                     parent.text = (parent.text or "") + text + (e.tail or "")
                 parent.remove(e)
