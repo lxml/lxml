@@ -94,6 +94,16 @@ class TestRewriteLinks(unittest.TestCase):
                 self.assertEqual(doc.find('.//a').get('href'), expected)
                 self.assertIsNone(doc.find('.//base'))
 
+    def test_make_links_absolute_uses_first_base_href(self):
+        doc = html.fromstring(
+            '<html><head><base href="http://first.example/a/">'
+            '<base href="http://second.example/b/"></head>'
+            '<body><a href="x">X</a></body></html>')
+        doc.make_links_absolute('http://example.com/page')
+        self.assertEqual(
+            doc.find('.//a').get('href'), 'http://first.example/a/x')
+        self.assertIsNone(doc.find('.//base'))
+
 
 class IterlinksComplexityTest(unittest.TestCase):
     # These inputs took minutes to process with the previous, quadratic regular expressions.
