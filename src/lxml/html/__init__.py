@@ -425,19 +425,20 @@ class HtmlMixin:
 
     def resolve_base_href(self, handle_failures=None):
         """
-        Find any ``<base href>`` tag in the document, and apply its
-        values to all links found in the document.  Also remove the
-        tag once it has been applied.
+        Find the first ``<base href>`` tag in the document, and apply
+        its value to all links found in the document.  Also remove
+        any ``<base href>`` tags once it has been applied.
 
         If ``handle_failures`` is None (default), a failure to process
         a URL will abort the processing.  If set to 'ignore', errors
         are ignored.  If set to 'discard', failing URLs will be removed.
         """
-        base_href = None
         basetags = self.xpath('//base[@href]|//x:base[@href]',
                               namespaces={'x': XHTML_NAMESPACE})
+        # HTML uses the first <base href> in tree order and ignores
+        # any later ones, so do not let a later tag override it.
+        base_href = basetags[0].get('href') if basetags else None
         for b in basetags:
-            base_href = b.get('href')
             b.drop_tree()
         if not base_href:
             return
