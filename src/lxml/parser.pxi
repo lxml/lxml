@@ -1701,6 +1701,22 @@ cdef void _abortParser(xmlparser.xmlParserCtxt* c_ctxt) noexcept nogil:
 ## ET feed parser
 ############################################################
 
+cdef bint _has_too_long_text_node(tree.xmlNode* c_node):
+    # libxml2's HTML push parser does not enforce the maximum text
+    # node length (XML_MAX_TEXT_LENGTH) when a text node is fed in a
+    # single chunk, so _FeedParser checks the resulting tree itself
+    # before delivering it (see _FeedParser.close()).
+    while c_node is not NULL:
+        if c_node.type == tree.XML_TEXT_NODE and \
+                c_node.content is not NULL and \
+                tree.xmlStrlen(c_node.content) > 10000000:
+            return 1
+        if c_node.children is not NULL and \
+                _has_too_long_text_node(c_node.children):
+            return 1
+        c_node = c_node.next
+    return 0
+
 cdef class _FeedParser(_BaseParser):
     cdef bint _feed_parser_running
     cdef cython.pymutex _feed_lock
@@ -1889,6 +1905,18 @@ cdef class _FeedParser(_BaseParser):
             htmlparser.htmlParseChunk(pctxt, NULL, 0, 1)
         else:
             xmlparser.xmlParseChunk(pctxt, NULL, 0, 1)
+
+        if self._flags.for_html and pctxt.myDoc is not NULL and \
+                not (self._parse_options & xmlparser.XML_PARSE_HUGE) and \
+                _has_too_long_text_node(
+                    tree.xmlDocGetRootElement(pctxt.myDoc)):
+            # The HTML push parser accepted the text node above
+            # without enforcing the documented length limit that the
+            # XML parser enforces, so refuse to deliver the tree.
+            context._store_exception(XMLSyntaxError(
+                "Resource limit exceeded: Text node too long, "
+                "try XML_PARSE_HUGE",
+                xmlerror.XML_ERR_RESOURCE_LIMIT, 0, 0, self._filename))
 
         #if (pctxt.recovery and not xmlparser.xmlCtxtIsStopped(pctxt) and isinstance(context, _SaxParserContext)):
         if isinstance(context, _SaxParserContext):
