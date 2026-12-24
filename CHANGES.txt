@@ -125,6 +125,13 @@ Bugs fixed
   were not validated and could inject arbitrary markup into the output.
   Patches by Nayana-Naik73.
 
+* LP#1819952: ``xmlfile.element()`` could write elements and attributes into the wrong namespace.
+  It ignored that nested elements can redefine a prefix, wrote attributes in the default namespace
+  without a prefix, and declared a new prefix for the ``xml`` namespace, e.g. for ``xml:space``,
+  which parsers reject.  It also declared only one of several prefixes for the same namespace.
+  Namespaces with a registered prefix now use that prefix instead of ``ns0``.
+  Patch by sevenv1.
+
 * LP#2165904: Content of PIs and comments set through their ``.text`` property was not validated.
 
 * GH#601: XSLT transformations with ``regexp=False`` could run with only a read lock on their input

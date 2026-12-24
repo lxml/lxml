@@ -162,6 +162,94 @@ class _XmlFileTestCaseBase(HelperTestCase):
         self.assertXml(
             '<test xmlns="nsURI" xmlns:p="ns2"><toast></toast><p:toast></p:toast></test>')
 
+    def test_xml_namespace(self):
+        # LP#1819952
+        with etree.xmlfile(self._file) as xf:
+            with xf.element('test', {'{http://www.w3.org/XML/1998/namespace}space': 'preserve'}):
+                pass
+        self.assertXml('<test xml:space="preserve"></test>')
+
+    def test_registered_namespace(self):
+        xsi = 'http://www.w3.org/2001/XMLSchema-instance'
+        with etree.xmlfile(self._file) as xf:
+            with xf.element('test'):
+                with xf.element('toast', {f'{{{xsi}}}nil': 'true'}):
+                    pass
+                with xf.element('toast', {f'{{{xsi}}}nil': 'true'}, nsmap={'xsi': 'nsURI'}):
+                    pass
+        self.assertXml(
+            '<test>'
+            f'<toast xmlns:xsi="{xsi}" xsi:nil="true"></toast>'
+            f'<toast xmlns:ns0="{xsi}" xmlns:xsi="nsURI" ns0:nil="true"></toast>'
+            '</test>')
+
+    def test_nested_prefix_redefined(self):
+        with etree.xmlfile(self._file) as xf:
+            with xf.element('{nsURI}test', nsmap={'x': 'nsURI'}):
+                with xf.element('{ns2}toast', nsmap={'x': 'ns2'}):
+                    with xf.element('{nsURI}taste', {'{nsURI}a': '1', '{ns2}a': '2'}):
+                        pass
+                with xf.element('{nsURI}toast'):
+                    pass
+        self.assertXml(
+            '<x:test xmlns:x="nsURI">'
+            '<x:toast xmlns:x="ns2">'
+            '<ns0:taste xmlns:ns0="nsURI" ns0:a="1" x:a="2"></ns0:taste>'
+            '</x:toast>'
+            '<x:toast></x:toast>'
+            '</x:test>')
+
+    def test_nested_default_namespace_redefined(self):
+        with etree.xmlfile(self._file) as xf:
+            with xf.element('{nsURI}test', nsmap={None: 'nsURI'}):
+                with xf.element('{ns2}toast', nsmap={None: 'ns2'}):
+                    with xf.element('{nsURI}taste'):
+                        pass
+        self.assertXml(
+            '<test xmlns="nsURI"><toast xmlns="ns2">'
+            '<ns0:taste xmlns:ns0="nsURI"></ns0:taste>'
+            '</toast></test>')
+
+    def test_anonymous_namespace_and_nested_default(self):
+        with etree.xmlfile(self._file) as xf:
+            with xf.element('{nsURI}test'):
+                with xf.element('{nsURI}toast', nsmap={None: 'nsURI'}):
+                    pass
+        self.assertXml(
+            '<ns0:test xmlns:ns0="nsURI"><ns0:toast xmlns="nsURI"></ns0:toast></ns0:test>')
+
+    def test_default_namespace_attribute(self):
+        with etree.xmlfile(self._file) as xf:
+            with xf.element('{nsURI}test', {'{nsURI}a': '1', 'a': '2'}, nsmap={None: 'nsURI'}):
+                with xf.element('{nsURI}toast', {'{nsURI}a': '3'}):
+                    pass
+        self.assertXml(
+            '<test xmlns="nsURI" xmlns:ns0="nsURI" ns0:a="1" a="2">'
+            '<toast ns0:a="3"></toast>'
+            '</test>')
+
+    def test_literal_namespace_declaration(self):
+        xsi = 'http://www.w3.org/2001/XMLSchema-instance'
+        with etree.xmlfile(self._file) as xf:
+            with xf.element('{nsURI}test', nsmap={None: 'nsURI'}):
+                attrib = {'xmlns': 'ns2', 'xmlns:xsi': xsi, f'{{{xsi}}}nil': 'true'}
+                with xf.element('toast', attrib):
+                    with xf.element('{nsURI}taste'):
+                        pass
+        self.assertXml(
+            '<test xmlns="nsURI">'
+            f'<toast xmlns="ns2" xmlns:xsi="{xsi}" xsi:nil="true">'
+            '<ns0:taste xmlns:ns0="nsURI"></ns0:taste>'
+            '</toast></test>')
+
+    def test_multiple_prefixes_for_namespace(self):
+        with etree.xmlfile(self._file) as xf:
+            with xf.element('{nsURI}test', {'{nsURI}a': '1'}, nsmap={'x': 'nsURI', None: 'nsURI'}):
+                with xf.element('{nsURI}toast', nsmap={None: 'ns2'}):
+                    pass
+        self.assertXml(
+            '<test xmlns="nsURI" xmlns:x="nsURI" x:a="1"><x:toast xmlns="ns2"></x:toast></test>')
+
     def test_pi(self):
         with etree.xmlfile(self._file) as xf:
             xf.write(etree.ProcessingInstruction('pypi'))
