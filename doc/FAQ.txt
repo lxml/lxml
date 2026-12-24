@@ -10,7 +10,7 @@ Frequently asked questions on lxml.  See also the notes on compatibility_ to
 ElementTree_.
 
 .. _compatibility: compatibility.html
-.. _ElementTree:   http://effbot.org/zone/element-index.htm
+.. _ElementTree:   https://web.archive.org/web/20200703191710/http://www.effbot.org/zone/element-index.htm
 .. _`build instructions`: build.html
 .. _`MacOS-X` : build.html#building-lxml-on-macos-x
 
@@ -945,7 +945,7 @@ e.g. by setting all tail text to None:
 
 Fredrik Lundh also has a Python-level function for indenting XML by
 appending whitespace to tags.  It can be found on his `element library
-recipes page <http://effbot.org/zone/element-lib.htm#prettyprint>`_.
+recipes page <https://web.archive.org/web/20200629010323/http://effbot.org/zone/element-lib.htm#prettyprint>`_.
 
 
 Why can't lxml parse my XML from unicode strings?
@@ -1197,7 +1197,7 @@ functions.  The syntax is defined by the `XPath specification`_.  If you need
 the expressiveness and selectivity of XPath, the ``xpath()`` method, the
 ``XPath`` class and the ``XPathEvaluator`` are the best choice_.
 
-.. _`simple subset of the XPath language`: http://effbot.org/zone/element-xpath.htm
+.. _`simple subset of the XPath language`: https://web.archive.org/web/20200629010417/http://effbot.org/zone/element-xpath.htm
 .. _`XPath specification`:                 http://www.w3.org/TR/xpath
 .. _choice:                                performance.html#xpath
 
