@@ -6047,6 +6047,33 @@ class ElementIncludeTestCase(_XIncludeTestCase):
         document = self.xinclude_loader("NonRecursive2.xml").getroottree()
         self.include(document, self.xinclude_loader)
 
+    def test_xinclude_text_tail_after_element(self):
+        # parse="text" must keep the tail of the xi:include element
+        # also when it follows another element.
+        root = etree.XML('''\
+        <doc xmlns:xi="http://www.w3.org/2001/XInclude"><a/>before<xi:include href="text.txt" parse="text"/>after<b/></doc>
+        ''')
+        self.ElementInclude.include(
+            root, loader=lambda href, parse, encoding=None: "included")
+        self.assertEqual(root[0].tail, "beforeincludedafter")
+
+    def test_xinclude_missing_href(self):
+        root = etree.XML('''\
+        <doc xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include parse="text"/></doc>
+        ''')
+        with self.assertRaises(self.ElementInclude.FatalIncludeError):
+            self.ElementInclude.include(
+                root, loader=lambda href, parse, encoding=None: "included",
+                base_url="http://example.com/base.txt")
+
+    def test_xinclude_root_replacement_is_returned(self):
+        root = etree.XML('''\
+        <xi:include xmlns:xi="http://www.w3.org/2001/XInclude" href="leaf.xml"/>
+        ''')
+        result = self.ElementInclude.include(
+            root, loader=lambda href, parse, encoding=None: etree.XML("<leaf/>"))
+        self.assertEqual(result.tag, "leaf")
+
 
 class ETreeC14NTestCase(HelperTestCase):
     def test_c14n(self):

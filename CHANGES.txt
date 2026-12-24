@@ -58,6 +58,12 @@ Features added
 Bugs fixed
 ----------
 
+* ``lxml.ElementInclude`` dropped the tail text of a ``parse="text"``
+  ``xi:include`` element that followed another element, silently included
+  the base URL when the ``href`` attribute was missing, and discarded the
+  replacement node when the include element was the document root.
+  Patch by mikemclintock.
+
 * GH#546: Usage in PyPy crashed since lxml 7.0a1.
   It now works correctly in PyPy 3.11 and 3.12.
   Patches by Matti Picus.
