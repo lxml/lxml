@@ -796,9 +796,8 @@ class HTMLPullParserTextLimitTestCase(HelperTestCase):
     """HTML pull parser test cases for the text length limit.
 
     With huge_tree=False (the default), the documented maximum text
-    node length of 10,000,000 must hold when a document is fed to
-    HTMLPullParser in a single feed() call, matching the XML parser
-    paths.  huge_tree=True must keep delivering without a limit.
+    node length of 10,000,000 must hold for a document fed in a single
+    feed() call.  huge_tree=True must keep delivering without a limit.
     """
     etree = etree
 
