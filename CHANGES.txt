@@ -122,6 +122,12 @@ Bugs fixed
   only its read lock, which could crash concurrent readers or validations.
   Patch by Pierre-Yves Le Borgne.
 
+* LP#2175572: ``XMLSchema.validate()`` and ``RelaxNG.validate()`` modified the validated document
+  (its ID table, and for ``XMLSchema`` with ``attribute_defaults`` also the attributes of its
+  elements) while holding only its read lock, which could crash concurrent readers or make them
+  see half-built attribute lists.
+  Patch by Nayana-Naik73.
+
 * GH#541: Tag and attribute names passed into ``xmlfile.element()`` and ``htmlfile.element()``
   were not validated and could inject arbitrary markup into the output.
   Patches by Nayana-Naik73.
