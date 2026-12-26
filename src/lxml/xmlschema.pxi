@@ -125,6 +125,7 @@ cdef class XMLSchema(_Validator):
         cdef xmlNode* c_node
         cdef bint is_root
         cdef int ret
+        cdef bint add_attribute_defaults = self._add_attribute_defaults
 
         assert self._c_schema is not NULL, "Schema instance not initialised"
         doc = _documentOrRaise(etree)
@@ -135,13 +136,13 @@ cdef class XMLSchema(_Validator):
         if valid_ctxt is NULL:
             raise MemoryError()
 
-        # Adding default attributes changes the tree.
-        if self._add_attribute_defaults:
+        # Adding the default attributes modifies the document.
+        if add_attribute_defaults:
             doc.lock_write()
         else:
             doc.lock_read()
         try:
-            if self._add_attribute_defaults:
+            if add_attribute_defaults:
                 xmlschema.xmlSchemaSetValidOptions(
                     valid_ctxt, xmlschema.XML_SCHEMA_VAL_VC_I_CREATE)
 
@@ -165,7 +166,7 @@ cdef class XMLSchema(_Validator):
             if not is_root:
                 _treeLogPaths(self._error_log, c_node)
         finally:
-            if self._add_attribute_defaults:
+            if add_attribute_defaults:
                 doc.unlock_write()
             else:
                 doc.unlock_read()
