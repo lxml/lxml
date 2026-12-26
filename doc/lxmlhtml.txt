@@ -35,7 +35,7 @@ The main API is based on the `lxml.etree`_ API, and thus, on the ElementTree_
 API.
 
 .. _`lxml.etree`: tutorial.html
-.. _ElementTree:  http://effbot.org/zone/element-index.htm
+.. _ElementTree:  https://web.archive.org/web/20200703191710/http://www.effbot.org/zone/element-index.htm
 
 
 Parsing HTML
@@ -208,7 +208,7 @@ namespaces and some other XMLisms.
 Creating HTML with the E-factory
 ================================
 
-.. _`E-factory`: http://online.effbot.org/2006_11_01_archive.htm#et-builder
+.. _`E-factory`: https://web.archive.org/web/20061213010300/http://online.effbot.org/2006_11_01_archive.htm#et-builder
 
 lxml.html comes with a predefined HTML vocabulary for the `E-factory`_,
 originally written by Fredrik Lundh.  This allows you to quickly generate HTML

@@ -79,4 +79,4 @@ lxml aims to provide a Pythonic API by following as much as possible the
 `ElementTree API`_.  We're trying to avoid inventing too many new APIs, or you
 having to learn new things -- XML is complicated enough.
 
-.. _`ElementTree API`: http://effbot.org/zone/element-index.htm
+.. _`ElementTree API`: https://web.archive.org/web/20200703191710/http://www.effbot.org/zone/element-index.htm

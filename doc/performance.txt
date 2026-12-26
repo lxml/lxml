@@ -43,8 +43,8 @@ original ElementTree_ (ET) and cElementTree_ (cET) libraries by Fredrik Lundh.
 The cElementTree library is a fast C-implementation of the original
 ElementTree.
 
-.. _ElementTree:  http://effbot.org/zone/element-index.htm
-.. _cElementTree: http://effbot.org/zone/celementtree.htm
+.. _ElementTree:  https://web.archive.org/web/20200703191710/http://www.effbot.org/zone/element-index.htm
+.. _cElementTree: https://web.archive.org/web/20200629010246/http://effbot.org/zone/celementtree.htm
 
 .. contents::
 .. 
@@ -217,8 +217,8 @@ And a 3.4MB XML file containing the Old Testament::
   lxml.etree.XMLParser.feed(): 25317 nodes read in 0.026 seconds
   minidom tree read in 0.194 seconds
 
-.. _`from a benchmark`: http://svn.effbot.org/public/elementtree-1.3/benchmark.py
-.. _`used to promote cElementTree`: http://effbot.org/zone/celementtree.htm#benchmarks
+.. _`from a benchmark`: https://web.archive.org/web/20191230182255/http://svn.effbot.org:80/public/elementtree-1.3/benchmark.py
+.. _`used to promote cElementTree`: https://web.archive.org/web/20200629010246/http://effbot.org/zone/celementtree.htm#benchmarks
 
 Here are the same benchmarks again, but including the memory usage
 of the process in KB before and after parsing (using os.fork() to

@@ -55,7 +55,7 @@ lxml.etree tries to follow the `ElementTree API`_ wherever it can.  There are
 however some incompatibilities (see `compatibility`_).  The extensions are
 documented here.
 
-.. _`ElementTree API`: http://effbot.org/zone/element-index.htm
+.. _`ElementTree API`: https://web.archive.org/web/20200703191710/http://www.effbot.org/zone/element-index.htm
 .. _`compatibility`:   compatibility.html
 
 If you need to know which version of lxml is installed, you can access the
@@ -664,4 +664,4 @@ custom `URL resolvers`_ at the Python level.  The normal XInclude mechanism
 cannot deploy these.  If you need ElementTree compatibility or custom
 resolvers, you have to stick to the external Python module.
 
-.. _ElementInclude: http://effbot.org/zone/element-xinclude.htm
+.. _ElementInclude: https://web.archive.org/web/20200629010404/http://effbot.org/zone/element-xinclude.htm
