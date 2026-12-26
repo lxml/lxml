@@ -124,6 +124,8 @@ cdef class XMLSchema(_Validator):
         cdef _Element root_node
         cdef xmlNode* c_node
         cdef bint is_root
+        cdef _ErrorLog error_log
+        cdef _LogEntry entry
         cdef int ret
         cdef bint add_attribute_defaults = self._add_attribute_defaults
 
@@ -147,12 +149,15 @@ cdef class XMLSchema(_Validator):
                     valid_ctxt, xmlschema.XML_SCHEMA_VAL_VC_I_CREATE)
 
             self._error_log.clear()
-            # Need a cast here because older libxml2 releases do not use 'const' in the functype.
-            xmlschema.xmlSchemaSetValidStructuredErrors(
-                valid_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>self._error_log)
-
             # A sub-element is validated in its place, as the root of the validation.
             is_root = tree.xmlDocGetRootElement(doc._c_doc) is c_node
+            # The errors of a sub-element get their paths in the validated tree.  They are
+            # collected in a log of this call to change them before other threads can see them.
+            error_log = self._error_log if is_root else _ErrorLog()
+            # Need a cast here because older libxml2 releases do not use 'const' in the functype.
+            xmlschema.xmlSchemaSetValidStructuredErrors(
+                valid_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>error_log)
+
             # Validation can add attributes and IDs, which use the names dict.
             names_dict = doc.lock_dict_owned()
             try:
@@ -164,7 +169,11 @@ cdef class XMLSchema(_Validator):
             finally:
                 _unlockDictOwned(names_dict)
             if not is_root:
-                _treeLogPaths(self._error_log, c_node)
+                _treeLogPaths(error_log, c_node)
+                for entry in error_log:
+                    self._error_log.receive(entry)
+                if error_log.last_error is not None:
+                    self._error_log.last_error = error_log.last_error
         finally:
             if add_attribute_defaults:
                 doc.unlock_write()
