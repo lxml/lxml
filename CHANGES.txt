@@ -121,6 +121,11 @@ Bugs fixed
   only its read lock, which could crash concurrent readers or validations.
   Patch by Pierre-Yves Le Borgne.
 
+* ``copy.deepcopy()`` of an ``ElementTree`` copied the comments, processing instructions and
+  DOCTYPE around the root element without the lock of the document.  The copy could mix states
+  of the tree or crash while other threads changed them.
+  Patch by Pierre-Yves Le Borgne.
+
 * GH#541: Tag and attribute names passed into ``xmlfile.element()`` and ``htmlfile.element()``
   were not validated and could inject arbitrary markup into the output.
   Patches by Nayana-Naik73.
