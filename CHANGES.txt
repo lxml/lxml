@@ -128,6 +128,12 @@ Bugs fixed
   also with the GIL.
   Patch by Pierre-Yves Le Borgne.
 
+* ``getnext()``, ``getprevious()``, ``itersiblings()``, ``in`` and ``getroottree()`` read the
+  siblings, the parent or the root element of an element without the document lock, so that
+  they could see an unfinished change of the tree in another thread, e.g. return ``None`` from
+  ``getnext()`` while another thread moved the following sibling.
+  Patch by Pierre-Yves Le Borgne.
+
 * GH#541: Tag and attribute names passed into ``xmlfile.element()`` and ``htmlfile.element()``
   were not validated and could inject arbitrary markup into the output.
   Patches by Nayana-Naik73.

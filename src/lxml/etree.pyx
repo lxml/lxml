@@ -1783,7 +1783,15 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         if not isinstance(element, _Element):
             return 0
         c_node = (<_Element>element)._c_node
-        return c_node is not NULL and c_node.parent is self._c_node
+        if c_node is NULL:
+            return 0
+        # Other threads may change '.parent', so it can only be read under the lock.
+        doc = (<_Element>element)._doc
+        doc.lock_read()
+        try:
+            return c_node.parent is self._c_node
+        finally:
+            doc.unlock_read()
 
     def __iter__(self):
         "__iter__(self)"
@@ -2045,8 +2053,9 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         """
         cdef xmlNode* c_node
         #_assertValidNode(self) # not needed
-        if self._c_node is NULL or self._c_node.next is NULL:
+        if self._c_node is NULL:
             return None
+        # Other threads may change '.next', so it can only be read under the lock.
         doc = self._doc
         doc.lock_read()
         try:
@@ -2064,8 +2073,9 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         """
         cdef xmlNode* c_node
         #_assertValidNode(self) # not needed
-        if self._c_node is NULL or self._c_node.prev is NULL:
+        if self._c_node is NULL:
             return None
+        # Other threads may change '.prev', so it can only be read under the lock.
         doc = self._doc
         doc.lock_read()
         try:
@@ -2090,10 +2100,17 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         Can be restricted to find only elements with specific tags,
         see `iter`.
         """
-        if preceding:
-            if not self._c_node or not self._c_node.prev:
-                return ITER_EMPTY
-        elif not self._c_node or not self._c_node.next:
+        cdef xmlNode* c_sibling
+        if not self._c_node:
+            return ITER_EMPTY
+        # Other threads may change '.prev' and '.next', so they can only be read under the lock.
+        doc = self._doc
+        doc.lock_read()
+        try:
+            c_sibling = self._c_node.prev if preceding else self._c_node.next
+        finally:
+            doc.unlock_read()
+        if c_sibling is NULL:
             return ITER_EMPTY
         if tag is not None:
             tags += (tag,)
@@ -3254,7 +3271,12 @@ cdef _ElementTree _newElementTree(_Document doc, _Element context_node,
     cdef _ElementTree result
     result = baseclass()
     if context_node is None and doc is not None:
-        context_node = doc.getroot()
+        # Other threads may change the root element, e.g. XSLT on another element.
+        doc.lock_read()
+        try:
+            context_node = doc.getroot()
+        finally:
+            doc.unlock_read()
     if context_node is None:
         _assertValidDoc(doc)
         result._doc = doc
