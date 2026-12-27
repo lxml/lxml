@@ -126,6 +126,7 @@ cdef class RelaxNG(_Validator):
         cdef _Element root_node
         cdef xmlDoc* c_doc
         cdef relaxng.xmlRelaxNGValidCtxt* valid_ctxt
+        cdef bint write_locked
         cdef int ret
 
         assert self._c_schema is not NULL, "RelaxNG instance not initialised"
@@ -136,7 +137,11 @@ cdef class RelaxNG(_Validator):
         if valid_ctxt is NULL:
             raise MemoryError()
 
-        cdef bint write_locked = doc.lock_fakedoc(root_node._c_node)
+        try:
+            write_locked = doc.lock_fakedoc(root_node._c_node)
+        except BaseException:
+            relaxng.xmlRelaxNGFreeValidCtxt(valid_ctxt)
+            raise
         try:
             self._error_log.clear()
             # Need a cast here because older libxml2 releases do not use 'const' in the functype.

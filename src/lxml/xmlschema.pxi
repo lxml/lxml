@@ -140,7 +140,11 @@ cdef class XMLSchema(_Validator):
 
         # Adding the default attributes modifies the document.
         if add_attribute_defaults:
-            doc.lock_write()
+            try:
+                doc.lock_write()
+            except BaseException:
+                xmlschema.xmlSchemaFreeValidCtxt(valid_ctxt)
+                raise
         else:
             doc.lock_read()
         try:
