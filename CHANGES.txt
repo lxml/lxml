@@ -77,10 +77,10 @@ Bugs fixed
   Operations that look up or add names in that dictionary now wait while the parser is parsing.
   Patch by Pierre-Yves Le Borgne.
 
-* LP#2175776: ``getparent()``, ``getnext()`` and ``getprevious()`` could return ``None`` in free-threaded
-  Python while another thread moved the element.  Several other checks of thread-shared state
-  (lock owners, element proxies, the parser contexts) were data races, i.e. undefined behaviour
-  in C, which ThreadSanitizer reported.
+* LP#2175776: ``getparent()``, ``getnext()``, ``getprevious()``, ``itersiblings()``,
+  ``iterancestors()``, ``iterchildren()`` and ``iterdescendants()`` could find nothing
+  while another thread moved the element or replaced the children, especially in
+  free-threaded Python.
   Patch by Pierre-Yves Le Borgne.
 
 * LP#2164984: Returning non-element types from a parser target in ``XMLDTDID()`` could crash.

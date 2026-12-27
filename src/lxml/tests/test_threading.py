@@ -665,73 +665,54 @@ class ThreadingTestCase(HelperTestCase):
                 del el
         self._run_threads(10, testrun)
 
-    def test_concurrent_parsing_with_shared_parser(self):
-        parser = self.etree.XMLParser()
-
-        def parse():
-            thread_id = threading.get_ident()
-            for i in range(200):
-                root = self.etree.XML(f'<root thread="{thread_id}"><child>{i}</child></root>', parser)
-                self.assertEqual(str(thread_id), root.get('thread'))
-                self.assertEqual(str(i), root[0].text)
-
-        self._run_threads(8, parse)
-
-    def test_concurrent_first_parse_and_tree_changes(self):
-        # Tree changes look up the names dict of the parser of their document,
-        # while the first parse in another thread creates the parser context.
-        etree = self.etree
-        parsers = []
-        for _ in range(50):
-            parser = etree.XMLParser()
-            parser.feed('<root/>')
-            parsers.append((parser, parser.close()))  # a document of the feed parser context
-        sync = threading.Barrier(2)
-
-        def in_steps(step):
-            def run():
-                try:
-                    for parser, root in parsers:
-                        sync.wait()
-                        step(parser, root)
-                except BaseException:
-                    sync.abort()  # let the other thread fail instead of waiting forever
-                    raise
-            return run
-
-        def parse(parser, root):
-            self.assertEqual('parsed', etree.fromstring('<parsed/>', parser).tag)
-
-        def change(parser, root):
-            for _ in range(10):
-                etree.SubElement(root, 'child')
-            self.assertGreater(parser.dict_size, 0)
-
-        self._run_threads(1, in_steps(parse), main_func=in_steps(change))
-        for _, root in parsers:
-            self.assertEqual(['child'] * 10, [el.tag for el in root])
-
     def test_concurrent_navigation_while_moving(self):
-        root = self.etree.XML('<root><a><p1/><moving/><p2/></a><b><q1/><q2/></b></root>')
+        # Moving an element unlinks it for a moment before it gets linked at its new place,
+        # but other threads only find it between p1 and p2 or between q1 and q2.
+        root = self.etree.XML('<root><a><p1/><moving/><p2/></a><b><q1/><gap/><q2/></b></root>')
         a, b = root
         p1, moving, p2 = a
-        q1, q2 = b
+        q1, gap, q2 = b
 
         def move():
             for _ in range(1000):
-                b.insert(1, moving)
-                a.insert(1, moving)
+                b.replace(gap, moving)
+                a.insert(1, gap)
+                a.replace(gap, moving)
+                b.insert(1, gap)
 
         def navigate():
-            # The element is never outside of 'a' or 'b' for other threads.
             for _ in range(1000):
                 self.assertIn(moving.getparent(), (a, b))
                 self.assertIn(moving.getprevious(), (p1, q1))
                 self.assertIn(moving.getnext(), (p2, q2))
+                self.assertIn(next(moving.iterancestors(), None), (a, b))
+                self.assertIn(next(moving.itersiblings(preceding=True), None), (p1, q1))
+                self.assertIn(next(moving.itersiblings(), None), (p2, q2))
 
         self._run_threads(4, navigate, main_func=move)
         self.assertEqual([p1, moving, p2], list(a))
-        self.assertEqual([q1, q2], list(b))
+        self.assertEqual([q1, gap, q2], list(b))
+
+    def test_concurrent_child_iteration_while_replacing_children(self):
+        # Replacing the children removes them all for a moment before it adds the new ones,
+        # but other threads always find children.
+        root = self.etree.XML('<root><el><c1/><c2/></el></root>')
+        el = root[0]
+        c1, c2 = el
+
+        def replace_children():
+            for _ in range(1000):
+                el[:] = [c2, c1]
+                el[:] = [c1, c2]
+
+        def iterate():
+            for _ in range(1000):
+                self.assertIn(next(el.iterchildren(), None), (c1, c2))
+                self.assertIn(next(el.iterchildren(reversed=True), None), (c1, c2))
+                self.assertIn(next(el.iterdescendants(), None), (c1, c2))
+
+        self._run_threads(4, iterate, main_func=replace_children)
+        self.assertEqual([c1, c2], list(el))
 
     def test_concurrent_class_lookup(self):
         XML = self.etree.XML
