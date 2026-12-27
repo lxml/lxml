@@ -10,7 +10,7 @@ on:
       freethreading:
         required: false
         default: false
-        type: string
+        type: boolean
       compiler:
         required: false
         default:
