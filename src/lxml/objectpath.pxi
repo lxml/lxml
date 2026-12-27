@@ -85,11 +85,11 @@ cdef class ObjectPath:
         If any of the children on the path does not exist, it is created.
         """
         doc = root._doc
-        cetree.lock_write(doc)
+        locked = _lockForValue(doc, value)
         try:
             _create_object_path(root, self._c_path, self._path_len, 1, value)
         finally:
-            cetree.unlock_write(doc)
+            cetree.unlock_write_many(doc, locked)
 
     def addattr(self, _Element root not None, value):
         """addattr(self, root, value)
@@ -99,11 +99,11 @@ cdef class ObjectPath:
         If any of the children on the path does not exist, it is created.
         """
         doc = root._doc
-        cetree.lock_write(doc)
+        locked = _lockForValue(doc, value)
         try:
             _create_object_path(root, self._c_path, self._path_len, 0, value)
         finally:
-            cetree.unlock_write(doc)
+            cetree.unlock_write_many(doc, locked)
 
 
 cdef object __MATCH_PATH_SEGMENT = re.compile(

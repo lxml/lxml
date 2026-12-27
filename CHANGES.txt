@@ -140,6 +140,12 @@ Bugs fixed
 
 * A few out-of-memory cases now raise ``MemoryError`` with libxml2 2.13+.
 
+* ``lxml.objectify`` copied the elements of other documents that it got as values, e.g. in
+  ``root.child = element``, without the lock of their document, unless it was the lock of the
+  target document (i.e. they came from the same parser).  Other threads that changed them meanwhile
+  could crash it, also with the GIL.
+  Patch by Pierre-Yves Le Borgne.
+
 * GH#545: ``lxml.html.fill_form()`` now selects the matching ``<option>`` of a single-valued ``<select>``
   instead of setting a ``value`` attribute on the ``<select>`` element.
   Patch by Alex Castillo Gonzalez.

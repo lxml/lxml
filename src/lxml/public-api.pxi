@@ -202,6 +202,59 @@ cdef public api void lock_write2(_Document doc1, _Document doc2) noexcept:
 cdef public api void unlock_write2(_Document doc1, _Document doc2) noexcept:
     doc1.unlock_write_with(doc2)
 
+cdef public api object lock_write_many(_Document doc, object other_docs):
+    """Lock 'doc' and 'other_docs' (a document, a list of documents, or None) for writing,
+    in the same order as lock_write2(), e.g. to copy parts of them into 'doc'.
+    Pass the result to unlock_write_many().
+    """
+    cdef _Document other_doc
+    cdef RWLock lock
+    cdef list locks = None
+    if other_docs is None:
+        doc.lock_write()
+        return None
+    if isinstance(other_docs, _Document):
+        lock = (<_Document>other_docs)._lock
+        if lock is doc._lock:
+            doc.lock_write()
+            return None
+        doc._lock.lock_write_with(lock)
+        return lock
+    for other_doc in <list>other_docs:
+        if other_doc is None:
+            continue
+        lock = other_doc._lock
+        if lock is doc._lock:
+            continue
+        if locks is None:
+            locks = [lock]
+        elif lock not in locks:
+            locks.append(lock)
+    if locks is None:
+        doc.lock_write()
+        return None
+    if len(locks) == 1:
+        lock = <RWLock>locks[0]
+        doc._lock.lock_write_with(lock)
+        return lock
+    locks.append(doc._lock)
+    # The order of RWLock.lock_write_with(): the lock at the higher address first.
+    locks.sort(key=lambda lock: <size_t><void*>lock, reverse=True)
+    for lock in locks:
+        lock.lock_write()
+    return locks
+
+cdef public api int unlock_write_many(_Document doc, object locked) except -1:
+    cdef RWLock lock
+    if locked is None:
+        doc.unlock_write()
+    elif isinstance(locked, RWLock):
+        doc._lock.unlock_write_with(<RWLock>locked)
+    else:
+        for lock in <list>locked:
+            lock.unlock_write()
+    return 0
+
 # The names dict of a document is not guaranteed to be uniquely local to that document.
 # It is currently shared by all documents created by a parser and by parsing,
 # although the exact details may change in future releases.

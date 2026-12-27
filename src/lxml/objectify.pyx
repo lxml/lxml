@@ -269,7 +269,7 @@ cdef class ObjectifiedElement(ElementBase):
             return
 
         doc = self._doc
-        cetree.lock_write(doc)
+        locked = _lockForValue(doc, value)
         try:
             tag = _buildChildTag(self, tag)
             element = _lookupChild(self, tag)
@@ -278,7 +278,7 @@ cdef class ObjectifiedElement(ElementBase):
             else:
                 _replaceElement(element, value)
         finally:
-            cetree.unlock_write(doc)
+            cetree.unlock_write_many(doc, locked)
 
     def __delattr__(self, tag):
         child = _lookupChildOrRaise(self, tag)
@@ -292,11 +292,11 @@ cdef class ObjectifiedElement(ElementBase):
         As opposed to append(), it sets a data value, not an element.
         """
         doc = self._doc
-        cetree.lock_write(doc)
+        locked = _lockForValue(doc, value)
         try:
             _appendValue(self, _buildChildTag(self, tag), value)
         finally:
-            cetree.unlock_write(doc)
+            cetree.unlock_write_many(doc, locked)
 
     def __getitem__(self, key):
         """Return a sibling, counting from the first child of the parent.  The
@@ -365,7 +365,7 @@ cdef class ObjectifiedElement(ElementBase):
 
         if python._isString(key):
             doc = self._doc
-            cetree.lock_write(doc)
+            locked = _lockForValue(doc, value)
             try:
                 key = _buildChildTag(self, key)
                 element = _lookupChild(self, key)
@@ -374,11 +374,19 @@ cdef class ObjectifiedElement(ElementBase):
                 else:
                     _replaceElement(element, value)
             finally:
-                cetree.unlock_write(doc)
+                cetree.unlock_write_many(doc, locked)
             return
 
+        if isinstance(key, slice) and not isinstance(value, (list, tuple)):
+            # Collect the items before locking, to lock the documents of the elements.
+            try:
+                items = iter(value)
+            except TypeError:
+                pass  # _setSlice() raises it
+            else:
+                value = list(items)
         doc = self._doc
-        cetree.lock_write(doc)
+        locked = _lockForValue(doc, value)
         try:
             if self._c_node.parent is NULL:
                 # the 'root[i] = ...' case
@@ -400,7 +408,7 @@ cdef class ObjectifiedElement(ElementBase):
                 element = elementFactory(doc, c_node)
                 _replaceElement(element, value)
         finally:
-            cetree.unlock_write(doc)
+            cetree.unlock_write_many(doc, locked)
 
     def __delitem__(self, key):
         parent = self.getparent()
@@ -519,6 +527,36 @@ cdef object _buildChildTag(_Element parent, tag):
     c_tag = _xcstr(tag)
     c_href = tree._getNs(parent._c_node) if ns is None else _xcstr(ns)
     return cetree.namespacedNameFromNsName(c_href, c_tag)
+
+
+cdef object _lockForValue(_Document doc, value):
+    """Write-lock 'doc' to set 'value' in it, together with the documents of the elements
+    in 'value', which _appendValue(), _replaceElement() and _setSlice() copy into 'doc'.
+    Pass the result to cetree.unlock_write_many().
+    """
+    return cetree.lock_write_many(doc, _collectDocuments(value, None))
+
+
+cdef object _collectDocuments(value, docs):
+    """Add the documents of the elements in 'value' (an element, or lists and tuples of them)
+    to 'docs', which is None, a document or a list of documents, and return the new 'docs'.
+    """
+    cdef _Document doc
+    if isinstance(value, _Element):
+        doc = (<_Element>value)._doc
+        if doc is None or doc is docs:
+            return docs
+        if docs is None:
+            return doc
+        if isinstance(docs, list):
+            if doc not in <list>docs:
+                (<list>docs).append(doc)
+            return docs
+        return [docs, doc]
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            docs = _collectDocuments(item, docs)
+    return docs
 
 
 cdef _replaceElement(_Element element, value):
