@@ -1005,6 +1005,13 @@ cdef void _releaseProxyNode(_Element self) noexcept:
     #    cpython.ref._Py_REFCNT(<cpython.object.PyObject*> c_node._private)
 
     doc = self._doc
+    if GIL_GUARDS_PROXIES and c_node._private is <void*>self:
+        # Other threads cannot run since the reference count dropped to zero, but they can while
+        # this one waits for the proxy lock below, e.g. while another thread holds it and runs a
+        # trace function.  Keep them from picking up this proxy from the node meanwhile
+        # (getProxy()), which would resurrect it before it gets invalidated here.  The node keeps
+        # a reference, so that other threads do not free it either (hasProxy()).
+        c_node._private = _releasedProxyRef(<void*>self)
     # None probably means that the unregistration has happened concurrently.
     if doc is not None:
         doc.lock_proxies()

@@ -665,6 +665,20 @@ class ThreadingTestCase(HelperTestCase):
                 del el
         self._run_threads(10, testrun)
 
+    def test_concurrent_proxy_release(self):
+        # Threads that get and free the proxies of the same elements at the same time, and use
+        # them.  A thread must not get a proxy that another thread is freeing, which would then
+        # become invalid.
+        XML = self.etree.XML
+        root = XML(b'<root>' + b'<a/><b/>' * 10 + b'</root>')
+        expected = ['a', 'b'] * 10
+
+        def testrun():
+            for _ in range(200):
+                self.assertEqual(expected, [el.tag for el in root])
+                self.assertEqual(expected[1:], [el.tag for el in root[0].itersiblings()])
+        self._run_threads(4, testrun)
+
     def test_concurrent_class_lookup(self):
         XML = self.etree.XML
 
