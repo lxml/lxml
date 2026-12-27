@@ -4,7 +4,7 @@ import unittest
 from contextlib import contextmanager
 from functools import partial, wraps
 
-from lxml.tests._testlock import _RWLock as RWLock, trace
+from lxml.tests._testlock import _RWLock as RWLock, handoff_without_gil, trace
 
 
 def diff_perf_counters(start_counters, end_counters):
@@ -255,6 +255,38 @@ class RWLockTest(unittest.TestCase):
 
         #self.assertListEqual(['locking (1)', 'locked (1)', 'waiting (2)', 'waiting (1)', 'releasing (1)'], order[:5])
         #self.assertListEqual(['locked (2)', 'released (1)', 'released (2)'], sorted(order[5:]))
+
+    @assert_perf_counters(write_acquired=2, read_wait_on_writer=4, read_acquired=4, write_wait_on_reader=None)
+    def test_lock_write_hand_off_to_waiting_readers(self, lock):
+        # The readers that wait for a writer get the lock before the next writer.
+        order = []
+        reader_ids = range(1, 5)
+
+        def thread_lock_read(n):
+            lock.lock_read()
+            order.append(f"read ({n})")
+            lock.unlock_read()
+
+        lock.lock_write()
+        with self.run_threads(*[partial(thread_lock_read, n) for n in reader_ids]):
+            while lock.reader_count < len(reader_ids):
+                pass
+            order.append("write (1)")
+            if handoff_without_gil:
+                readers_passed = lock.unlock_write_and_wait_for_readers()
+            else:
+                lock.unlock_write()
+                readers_passed = True
+            lock.lock_write()
+            order.append("write (2)")
+            lock.unlock_write()
+
+        # With the GIL, they pass the hand-off from the writer without the GIL, so that the next
+        # writer can wait for that without releasing the GIL.
+        self.assertTrue(readers_passed)
+        self.assertListEqual(["write (1)"], order[:1])
+        self.assertListEqual([f"read ({n})" for n in reader_ids], sorted(order[1:-1]))
+        self.assertListEqual(["write (2)"], order[-1:])
 
     def test_concurrent_read_write_processing(self):
         lock = RWLock()

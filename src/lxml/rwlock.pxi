@@ -265,6 +265,40 @@ cdef extern from *:
     """
     const int LOCK_SPIN_COUNT "LXML_LOCK_SPIN_COUNT"
 
+
+cdef extern from *:
+    """
+    /* See RWLock._wait_to_read() and RWLock._let_readers_pass(). */
+    #if !defined(Py_GIL_DISABLED) && LXML_ATOMICS_ENABLED
+        #define __lxml_HANDOFF_WITHOUT_GIL 1
+    #else
+        #define __lxml_HANDOFF_WITHOUT_GIL 0
+    #endif
+
+    #ifndef LXML_LOCK_HANDOFF_SPIN_COUNT
+        #define LXML_LOCK_HANDOFF_SPIN_COUNT 10000
+    #endif
+
+    /* Let another thread run on this CPU. */
+    #ifdef _WIN32
+        /* As declared in <windows.h>, which etree.c does not include. */
+        __declspec(dllimport) int __stdcall SwitchToThread(void);
+        #define __lxml_yield_cpu()  ((void) SwitchToThread())
+    #else
+        #include <sched.h>
+        #define __lxml_yield_cpu()  ((void) sched_yield())
+    #endif
+
+    /* Acquire a lock without the GIL, as "with lock:" does in a "with nogil:" section.
+       ("lock.acquire()" finds out at runtime if the thread holds the GIL, which
+       PyGILState_Check() gets wrong before Python 3.12 once a subinterpreter exists.) */
+    #define __lxml_acquire_nogil(lock)  __Pyx_Locks_PyMutex_LockNogil(*(lock))
+    """
+    const bint HANDOFF_WITHOUT_GIL "__lxml_HANDOFF_WITHOUT_GIL"
+    const int HANDOFF_SPIN_COUNT "LXML_LOCK_HANDOFF_SPIN_COUNT"
+    void yield_cpu "__lxml_yield_cpu" () noexcept nogil
+    void acquire_nogil "__lxml_acquire_nogil" (cython.pymutex* lock) noexcept nogil
+
 cdef const nonatomic_int max_lock_reader_count = 1 << 30
 
 
@@ -310,10 +344,30 @@ cdef class RWLock:
 
     # Read locking.
 
+    @cython.inline
+    cdef int _let_readers_pass(self, int spins) noexcept:
+        """Let the waiting readers pass the hand-off while a writer waits for them.
+
+        With the GIL, they wait and pass it without the GIL (see _wait_to_read()), so the
+        writer keeps the GIL during the first spins.  A writer that releases the GIL has to
+        compete for taking it back with the threads that run meanwhile, which can take long:
+        in PyPy, up to seconds while other threads ran XPath and tostring() on documents of
+        the same parser, since PyPy's GIL does not go to the threads in the order in which
+        they wait for it.
+
+        Returns the new spin count.
+        """
+        if HANDOFF_WITHOUT_GIL and spins < HANDOFF_SPIN_COUNT:
+            yield_cpu()
+            return spins + 1
+        yield_gil()
+        return spins
+
     cdef void _unblock_readers(self, nonatomic_int waiting_readers) noexcept:
+        cdef int spins = 0
         while atomic_load(&self._readers_waiting) == 0:
             # Wait for the first reader to acquire the lock.
-            yield_gil()
+            spins = self._let_readers_pass(spins)
 
         # Signal to the reader that we noticed it taking the lock.
         waiting_already = atomic_add(&self._readers_waiting, waiting_readers)
@@ -324,8 +378,9 @@ cdef class RWLock:
 
     cdef void _wait_for_pending_readers_to_start(self):
         """Wait for any pending readers to start running after a writer unblocked them."""
+        cdef int spins = 0
         while atomic_load(&self._readers_waiting) > 0:
-            yield_gil()
+            spins = self._let_readers_pass(spins)
 
     cdef void _spin_while_locked(self, cython.pymutex* mutex) noexcept:
         """Spin a little while another thread holds the mutex, before acquiring it.
@@ -342,6 +397,22 @@ cdef class RWLock:
                 pass
 
     cdef void _wait_to_read(self) noexcept:
+        cdef nonatomic_int readers_waiting
+        if HANDOFF_WITHOUT_GIL:
+            # With the GIL: as below, but without the GIL (and without spinning, as with the GIL,
+            # LOCK_SPIN_COUNT is 0).  We take the GIL back only once, after passing the
+            # hand-off, and the writer can wait for that without releasing the GIL (see
+            # _let_readers_pass()).
+            with nogil:
+                with self._readers_wait_guard:
+                    inc_perf_counter(&self._perf_counters.read_wait_on_writer)
+                    with self._readers_wait_lock:
+                        readers_waiting = atomic_decr(&self._readers_waiting)
+                        if readers_waiting == 0:
+                            acquire_nogil(&self._readers_wait_lock)
+                    inc_perf_counter(&self._perf_counters.read_acquired)
+            return
+
         # Guard against concurrent readers.
         self._spin_while_locked(&self._readers_wait_guard)
         with self._readers_wait_guard:
