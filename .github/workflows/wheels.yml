@@ -200,9 +200,16 @@ jobs:
           CIBW_MANYLINUX_i686_IMAGE: manylinux2014
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux2014
           CIBW_MANYLINUX_AARCH64_IMAGE: manylinux2014
-          # iconv 1.19 requires newer 'make' (GNU make >= 4.0).
+          # libiconv 1.19 needs GNU make 4.0 or later, but manylinux2014 has make 3.82.
+          CIBW_BEFORE_ALL_LINUX: >-
+            cd /tmp &&
+            { curl -fsSL -o make.tar.gz https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz ||
+            curl -fsSL -o make.tar.gz https://ftpmirror.gnu.org/make/make-4.4.1.tar.gz; } &&
+            echo "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3  make.tar.gz" | sha256sum -c - &&
+            tar -xzf make.tar.gz && cd make-4.4.1 &&
+            ./configure --quiet --prefix=/usr/local --disable-nls && make --quiet && make --quiet install &&
+            /usr/local/bin/make --version
           CIBW_ENVIRONMENT: >
-            LIBICONV_VERSION="1.18"
             CCACHE_READONLY=1
             PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
             CFLAGS="-O3 -g1 -pipe -fPIC -flto -DNDEBUG"
@@ -210,7 +217,7 @@ jobs:
             AR="gcc-ar"
             NM="gcc-nm"
             RANLIB="gcc-ranlib"
-          CIBW_ENVIRONMENT_PASS_LINUX: LXML_CSTD  ZLIB_VERSION  LIBXML2_VERSION  LIBXSLT_VERSION  STATIC_DEPS
+          CIBW_ENVIRONMENT_PASS_LINUX: LXML_CSTD  ZLIB_VERSION  LIBICONV_VERSION  LIBXML2_VERSION  LIBXSLT_VERSION  STATIC_DEPS
         with:
           only: ${{ matrix.only }}
 

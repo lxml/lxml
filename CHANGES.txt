@@ -190,7 +190,6 @@ Other changes
   Patch by Kagami Sascha Rosylight.
 
 * Binary wheels use the latest libxml2 2.15.4, libxslt 1.1.45, libiconv 1.19 and zlib 1.4, also on Windows.
-  The old ``manylinux2014`` wheels use libiconv 1.18 due to build incompatibilities.
   Some libxml2 features that are pending upstream removal are explicitly enabled:
   decompression with zlib, RelaxNG and the builtin (non-ISO) schematron.
 
