@@ -64,7 +64,8 @@ Bugs fixed
 
 * LP#583249: XSLT with ``xsl:strip-space`` could crash when it transformed an element other
   than the root element.  libxslt removes the stripped whitespace from the input tree, and the
-  element kept references to the removed text nodes.
+  element kept references to the removed text nodes, also for extension functions that used
+  the element during the transformation.
   Patch by Pierre-Yves Le Borgne.
 
 * LP#2175569: Tag and attribute names that an XSLT transformation with parameters created
@@ -110,6 +111,10 @@ Bugs fixed
   references, the decoded text was serialised unescaped and could inject markup.
   Patches by Nayana-Naik73.
 
+* LP#2175572: ``XMLSchema(attribute_defaults=True)`` added the default attributes to the
+  validated document while holding only its read lock, racing with concurrent readers.
+  Patch by Pierre-Yves Le Borgne.
+
 * Parsing from a file path in the soupparser did not close the file it opened.
 
 * LP#2175761: Resolvers that returned a string with a ``base_url`` leaked a copy of the URL with
@@ -120,10 +125,35 @@ Bugs fixed
   only its read lock, which could crash concurrent readers or validations.
   Patch by Pierre-Yves Le Borgne.
 
-* LP#2175572: Validation, C14N serialisation and the ``xpath()`` and ``getpath()`` methods
-  of an ``ElementTree`` held only the read lock of the document while they temporarily modified
-  the tree to work on an element other than the root element.  Concurrent readers could see
-  wrong parents or crash.
+* GH#541: Tag and attribute names passed into ``xmlfile.element()`` and ``htmlfile.element()``
+  were not validated and could inject arbitrary markup into the output.
+  Patches by Nayana-Naik73.
+
+* LP#2175572: XPath on an ``ElementTree`` of a sub-element, and ``RelaxNG`` and ``Schematron``
+  with elements other than the root element, temporarily re-parent the children of the element
+  to the root of a temporary document, but held only the read lock of the document.  Concurrent
+  readers could see wrong parents or crash.  They now take the write lock in that case.
+  Patch by Pierre-Yves Le Borgne.
+
+* LP#2175572, LP#2178327: C14N serialisation of an element other than the root element
+  re-parented its children under the read lock of the document while it ran, which other threads
+  (and Python code that ran meanwhile, such as the ``write()`` method of a target file) could see.
+  It now leaves the tree unchanged.  Inclusive C14N of such an element also added ``xmlns=""``
+  to descendants in an inherited default namespace, which moved them out of their namespace,
+  and redundant namespace declarations to others.
+  Patch by Pierre-Yves Le Borgne.
+
+* LP#2178283: ``ElementTree.getpath()`` returned the path in the whole document for the root of
+  a tree whose root is not the root element of its document, e.g. ``/a/c[2]`` instead of ``/c``
+  for ``ElementTree(c)``.  It also no longer changes the tree to find the path (LP#2175572).
+  Patch by Pierre-Yves Le Borgne.
+
+* LP#2178283: ``XMLSchema`` validation of an element other than the root element with
+  ``attribute_defaults=True`` lost the default attributes of the element itself, and default
+  attributes of its descendants in a namespace declared on or above the element referred to
+  a freed namespace declaration.  The element is now validated in its place instead of as the root
+  of a temporary document, which also no longer changes the tree (LP#2175572).  The paths in the
+  error log stay relative to the validated element.
   Patch by Pierre-Yves Le Borgne.
 
 * LP#2175572: ``DTD.validate()`` replaced the ID table of the validated document with one for
@@ -143,10 +173,6 @@ Bugs fixed
   validations check the IDREFs of earlier ones, even of attributes that had been deleted since
   (reading freed memory).
   Patch by Pierre-Yves Le Borgne.
-
-* GH#541: Tag and attribute names passed into ``xmlfile.element()`` and ``htmlfile.element()``
-  were not validated and could inject arbitrary markup into the output.
-  Patches by Nayana-Naik73.
 
 * LP#2165904: Content of PIs and comments set through their ``.text`` property was not validated.
 

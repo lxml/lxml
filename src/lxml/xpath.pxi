@@ -364,10 +364,7 @@ cdef class XPathDocumentEvaluator(XPathElementEvaluator):
                     _destroyFakeDoc(doc._c_doc, c_doc)
 
             finally:
-                if use_write_lock:
-                    doc.unlock_write()
-                else:
-                    doc.unlock_fakedoc()
+                doc.unlock_fakedoc(use_write_lock)
 
                 self._context.unregister_context()
         finally:

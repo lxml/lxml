@@ -251,6 +251,51 @@ class ThreadingTestCase(HelperTestCase):
                 self.assertIn(':ERROR:XSLT:', str(error))
             last_log = log
 
+    def test_thread_xmlschema_subelement_error_log(self):
+        # A thread that reads the error log of a shared schema while another thread
+        # validates a sub-element with it sees only the paths in the validated tree.
+        schema = self.etree.XMLSchema(self.etree.XML('''\
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="a"><xs:complexType><xs:sequence>
+    <xs:element name="b" type="xs:integer" maxOccurs="unbounded"/>
+  </xs:sequence></xs:complexType></xs:element>
+</xs:schema>'''))
+        root = self.etree.XML('<r><a/><a><b>x</b><b>y</b></a></r>')
+        paused = threading.Event()
+        resume = threading.Event()
+        received = []
+        valid = []
+
+        class PauseAtSecondError(self.etree.PyErrorLog):
+            # The global error log of the validating thread receives each error.
+            def receive(self, entry):
+                received.append(entry)
+                if len(received) == 2:
+                    paused.set()
+                    resume.wait()
+
+        def validate():
+            try:
+                self.etree.use_global_python_log(PauseAtSecondError())
+                valid.append(schema.validate(root[1]))
+            finally:
+                paused.set()
+
+        thread = threading.Thread(target=validate)
+        thread.start()
+        try:
+            paused.wait()
+            paths_meanwhile = [entry.path for entry in schema.error_log]
+        finally:
+            resume.set()
+            thread.join()
+
+        self.assertEqual([False], valid)
+        self.assertEqual(2, len(received))
+        paths = [entry.path for entry in schema.error_log]
+        self.assertEqual(['/a/b[1]', '/a/b[2]'], paths)
+        self.assertEqual([], [path for path in paths_meanwhile if path not in paths])
+
     def test_thread_xslt_attr_replace(self):
         # this is the only case in XSLT where the result tree can be
         # modified in-place

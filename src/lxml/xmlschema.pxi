@@ -190,50 +190,71 @@ cdef class XMLSchema(_Validator):
         cdef xmlschema.xmlSchemaValidCtxt* valid_ctxt
         cdef _Document doc
         cdef _Element root_node
-        cdef xmlDoc* c_doc
+        cdef xmlNode* c_node
+        cdef bint is_root
+        cdef _ErrorLog error_log
+        cdef _LogEntry entry
         cdef tree.xmlHashTable* c_refs = NULL
         cdef int ret
+        cdef bint add_attribute_defaults = self._add_attribute_defaults
+        cdef bint uses_id_types = self._uses_id_types
+        # Adding the default attributes modifies the document, and so does adding the attributes
+        # of the types with ID semantics to its ID and IDREF tables.
+        cdef bint write_locked = add_attribute_defaults or uses_id_types
 
         assert self._c_schema is not NULL, "Schema instance not initialised"
         doc = _documentOrRaise(etree)
         root_node = _rootNodeOrRaise(etree)
+        c_node = root_node._c_node
 
         valid_ctxt = xmlschema.xmlSchemaNewValidCtxt(self._c_schema)
         if valid_ctxt is NULL:
             raise MemoryError()
 
-        cdef bint uses_id_types = self._uses_id_types
-        cdef bint write_locked = uses_id_types
-        if uses_id_types:
-            # Validation adds attributes to the ID and IDREF tables of the document.
+        if write_locked:
             doc.lock_write()
         else:
-            write_locked = doc.lock_fakedoc(root_node._c_node)
+            doc.lock_read()
         try:
-            if self._add_attribute_defaults:
+            if add_attribute_defaults:
                 xmlschema.xmlSchemaSetValidOptions(
                     valid_ctxt, xmlschema.XML_SCHEMA_VAL_VC_I_CREATE)
 
             self._error_log.clear()
+            # A sub-element is validated in its place, as the root of the validation.
+            is_root = tree.xmlDocGetRootElement(doc._c_doc) is c_node
+            # The errors of a sub-element get their paths in the validated tree.  They are
+            # collected in a log of this call to change them before other threads can see them.
+            error_log = self._error_log if is_root else _ErrorLog()
             # Need a cast here because older libxml2 releases do not use 'const' in the functype.
             xmlschema.xmlSchemaSetValidStructuredErrors(
-                valid_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>self._error_log)
+                valid_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>error_log)
 
             # Validation can add attributes and IDs, which use the names dict.
             names_dict = doc.lock_dict_owned()
             try:
-                c_doc = _fakeRootDoc(doc, root_node._c_node)
                 if uses_id_types:
                     c_refs = _replaceIdRefTable(doc._c_doc, NULL)
                 with nogil:
-                    ret = xmlschema.xmlSchemaValidateDoc(valid_ctxt, c_doc)
+                    if is_root:
+                        ret = xmlschema.xmlSchemaValidateDoc(valid_ctxt, doc._c_doc)
+                    else:
+                        ret = xmlschema.xmlSchemaValidateOneElement(valid_ctxt, c_node)
                 if uses_id_types:
                     _freeIdRefTable(_replaceIdRefTable(doc._c_doc, c_refs))
-                _destroyFakeDoc(doc._c_doc, c_doc)
             finally:
                 _unlockDictOwned(names_dict)
+            if not is_root:
+                _treeLogPaths(error_log, c_node)
+                for entry in error_log:
+                    self._error_log.receive(entry)
+                if error_log.last_error is not None:
+                    self._error_log.last_error = error_log.last_error
         finally:
-            doc.unlock_fakedoc(write_locked)
+            if write_locked:
+                doc.unlock_write()
+            else:
+                doc.unlock_read()
             xmlschema.xmlSchemaFreeValidCtxt(valid_ctxt)
 
         if ret == -1:
