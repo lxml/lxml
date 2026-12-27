@@ -67,6 +67,7 @@ Bugs fixed
   Code that used it then failed with "invalid Element proxy" or crashed, e.g. iterating over
   the children of an element.  With the GIL, this only happened in builds with line tracing
   (coverage), whose trace function can let other threads run while a thread holds the lock.
+  The element iterators also check the element proxies that they keep before using them.
   Patch by Pierre-Yves Le Borgne.
 
 * LP#583249: XSLT with ``xsl:strip-space`` could crash when it transformed an element other

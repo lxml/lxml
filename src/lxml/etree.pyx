@@ -3511,6 +3511,7 @@ cdef class _AttribIterator:
         cdef Py_ssize_t index
         if self._node is None:
             raise StopIteration
+        _assertValidNode(self._node)
         doc = self._node._doc
         doc.lock_read()
         try:
@@ -3591,7 +3592,8 @@ cdef public class _ElementIterator(_ElementTagMatcher) [
 
     cdef void _storeNext(self, _Element node):
         cdef xmlNode* c_node
-        doc = self._node._doc
+        _assertValidNode(node)
+        doc = node._doc
         doc.lock_read()
         try:
             c_node = self._next_element(node._c_node)
