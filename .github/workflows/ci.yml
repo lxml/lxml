@@ -28,7 +28,46 @@ permissions:
 
 
 jobs:
+  # A quick first job: if a change breaks the build or the tests, only this job runs.
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    env:
+      OS_NAME: ubuntu-24.04
+      PYTHON_VERSION: "3.14"
+      STATIC_DEPS: false
+      COVERAGE: false
+      GCC_VERSION: 11
+      USE_CCACHE: 1
+      CCACHE_SLOPPINESS: "pch_defines,time_macros"
+      CCACHE_COMPRESS: 1
+      CCACHE_MAXSIZE: "100M"
+      LXML_CSTD: c11
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: ccache
+        uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        with:
+          max-size: 100M
+          create-symlink: true
+          key: ${{ runner.os }}-${{ runner.arch }}-ccache-smoke-${{ env.PYTHON_VERSION }}
+
+      - name: Run CI
+        run: bash -c 'GITHUB_API_TOKEN="${{ secrets.GITHUB_TOKEN }}"  bash ./tools/ci-run.sh'
+
   cache_libs:
+    needs: [ smoke ]
     uses: ./.github/workflows/cache_libs.yml
     secrets: inherit
 
@@ -234,6 +273,10 @@ jobs:
             env: { STATIC_DEPS: false }  # always static
           - os: windows-11-arm
             env: { STATIC_DEPS: false }  # always static
+          # The smoke job runs this one.
+          - os: ubuntu-24.04
+            python-version: "3.14"
+            env: { STATIC_DEPS: false }
 
     # This defaults to 360 minutes (6h) which is way too long and if a test gets stuck, it can block other pipelines.
     # From testing, the runs tend to take 8-20 minutes, so a limit of 45 minutes should be enough.
@@ -291,6 +334,7 @@ jobs:
 
 
   website:
+    needs: [ smoke ]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo
