@@ -75,8 +75,6 @@ jobs:
           - "windows-2022"
           - "windows-11-arm"
         python-version:
-          - "3.9"
-          - "3.10"
           - "3.11"
           - "3.12"
           - "3.13"
@@ -95,6 +93,20 @@ jobs:
           #- os: ubuntu-latest
           #  python-version: "3.16-dev"
           #  allowed_failure: true
+
+          # Python versions after their end of life, still supported on LTS Linux distributions
+          - os: ubuntu-24.04
+            python-version: "3.9"
+            env: { STATIC_DEPS: true }
+          - os: ubuntu-24.04
+            python-version: "3.9"
+            env: { STATIC_DEPS: false }
+          - os: ubuntu-24.04
+            python-version: "3.10"
+            env: { STATIC_DEPS: true }
+          - os: ubuntu-24.04
+            python-version: "3.10"
+            env: { STATIC_DEPS: false }
 
           - os: ubuntu-24.04
             python-version: "3.9"
@@ -216,10 +228,6 @@ jobs:
             env: { STATIC_DEPS: false }  # always static
           - os: windows-11-arm
             env: { STATIC_DEPS: false }  # always static
-          - os: windows-11-arm
-            python-version: "3.9"  # setup-python only supports 3.11+ on windows arm
-          - os: windows-11-arm
-            python-version: "3.10"  # setup-python only supports 3.11+ on windows arm
 
     # This defaults to 360 minutes (6h) which is way too long and if a test gets stuck, it can block other pipelines.
     # From testing, the runs tend to take 8-20 minutes, so a limit of 45 minutes should be enough.
