@@ -127,6 +127,8 @@ cdef class _BaseContext:
             namespaces, None, self._error_log, False, self._flags.build_smart_strings)
         if self._extensions is not None:
             context._extensions = self._extensions.copy()
+        context._flags.has_local_user_extensions = self._flags.has_local_user_extensions
+        context.has_user_extensions = self._flags.has_local_user_extensions
         return context
 
     cdef bytes _to_utf(self, s):

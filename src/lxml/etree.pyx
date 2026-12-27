@@ -1020,6 +1020,9 @@ cdef void _releaseProxyNode(_Element self) noexcept:
 
         # Search for other proxy references to the tree.
         c_top = getDeallocationTop(c_node)
+        if c_top is not NULL and _deferFree(c_top):
+            # An XPath evaluation or XSLT transformation may still use the tree.
+            c_top = NULL
     finally:
         if doc is not None:
             doc.unlock_proxies()
@@ -1321,8 +1324,6 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
 
         Pass ``keep_tail=True`` to leave the tail text untouched.
         """
-        cdef xmlAttr* c_attr
-        cdef xmlAttr* c_attr_next
         cdef xmlNode* c_node
         cdef xmlNode* c_node_next
         _assertValidNode(self)
@@ -1336,10 +1337,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
             if not keep_tail:
                 _removeText(c_node.next)
             # remove all attributes
-            c_attr = c_node.properties
-            if c_attr:
-                c_node.properties = NULL
-                tree.xmlFreePropList(c_attr)
+            _removeAttributes(c_node)
             # remove all subelements
             c_node = c_node.children
             if c_node and not _isElement(c_node):
@@ -2316,6 +2314,9 @@ cdef _Element _elementFactory(_Document doc, xmlNode* c_node):
             proxy = getProxy(c_node)
             if proxy is not None:
                 return proxy
+            if is_deferred_free(c_node._private):
+                # The new proxy keeps the node alive instead.
+                _cancelDeferredFree(c_node)
 
         _registerProxy(result, doc, c_node)
     finally:
@@ -3302,10 +3303,7 @@ cdef class _Attrib:
         _assertValidNode(self._element)
         doc = self._element._doc
         doc.lock_write()
-        c_attrs = self._element._c_node.properties
-        if c_attrs:
-            self._element._c_node.properties = NULL
-            tree.xmlFreePropList(c_attrs)
+        _removeAttributes(self._element._c_node)
         doc.unlock_write()
 
     # ACCESSORS

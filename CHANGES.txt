@@ -90,6 +90,12 @@ Bugs fixed
   when a global extension function (``FunctionNamespace``) modified the tree.
   Patch by Pierre-Yves Le Borgne.
 
+* LP#1071450: XPath extension functions and XSLT extensions that changed the tree could crash
+  the evaluation or make it return wrong results, since lxml freed nodes that libxml2 or libxslt
+  still used, e.g. removed elements, replaced text or deleted attributes.  lxml now frees them
+  after the evaluation.
+  Patch by Pierre-Yves Le Borgne.
+
 * LP#2175571: Moving elements to another document could deadlock since lxml 7.0a1
   when another thread released its last references to elements in the moved subtree.
   Patch by Pierre-Yves Le Borgne.

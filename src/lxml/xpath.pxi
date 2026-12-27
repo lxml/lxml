@@ -265,6 +265,8 @@ cdef class XPathElementEvaluator(_XPathEvaluatorBase):
         """
         cdef xpath.xmlXPathObject*  xpathObj
         cdef _Document doc
+        cdef _DeferredFrees deferred_frees
+        cdef bint defers_frees = False
         assert self._xpathCtxt is not NULL, "XPath context not initialised"
         path = _utf8(_path)
         doc = self._element._doc
@@ -282,6 +284,8 @@ cdef class XPathElementEvaluator(_XPathEvaluatorBase):
 
             if use_write_lock:
                 doc.lock_write()
+                # Extensions may free nodes that libxml2 still uses.
+                defers_frees = _beginDeferredFrees(&deferred_frees, doc)
             else:
                 doc.lock_read()
 
@@ -293,6 +297,8 @@ cdef class XPathElementEvaluator(_XPathEvaluatorBase):
                 result = self._handle_result(xpathObj, doc)
             finally:
                 if use_write_lock:
+                    if defers_frees:
+                        _endDeferredFrees(&deferred_frees, doc)
                     doc.unlock_write()
                 else:
                     doc.unlock_read()
@@ -331,6 +337,8 @@ cdef class XPathDocumentEvaluator(XPathElementEvaluator):
         cdef xpath.xmlXPathObject*  xpathObj
         cdef xmlDoc* c_doc
         cdef _Document doc
+        cdef _DeferredFrees deferred_frees
+        cdef bint defers_frees = False
         assert self._xpathCtxt is not NULL, "XPath context not initialised"
         path = _utf8(_path)
         doc = self._element._doc
@@ -346,6 +354,8 @@ cdef class XPathDocumentEvaluator(XPathElementEvaluator):
 
             if use_write_lock:
                 doc.lock_write()
+                # Extensions may free nodes that libxml2 still uses.
+                defers_frees = _beginDeferredFrees(&deferred_frees, doc)
             else:
                 doc.lock_fakedoc()
 
@@ -365,6 +375,8 @@ cdef class XPathDocumentEvaluator(XPathElementEvaluator):
 
             finally:
                 if use_write_lock:
+                    if defers_frees:
+                        _endDeferredFrees(&deferred_frees, doc)
                     doc.unlock_write()
                 else:
                     doc.unlock_fakedoc()
@@ -436,6 +448,8 @@ cdef class XPath(_XPathEvaluatorBase):
     def __call__(self, _etree_or_element, **_variables):
         "__call__(self, _etree_or_element, **_variables)"
         cdef xpath.xmlXPathObject*  xpathObj
+        cdef _DeferredFrees deferred_frees
+        cdef bint defers_frees = False
 
         assert self._xpathCtxt is not NULL, "XPath context not initialised"
         doc = _documentOrRaise(_etree_or_element)
@@ -456,6 +470,8 @@ cdef class XPath(_XPathEvaluatorBase):
 
             if use_write_lock:
                 doc.lock_write()
+                # Extensions may free nodes that libxml2 still uses.
+                defers_frees = _beginDeferredFrees(&deferred_frees, doc)
             else:
                 doc.lock_read()
 
@@ -466,6 +482,8 @@ cdef class XPath(_XPathEvaluatorBase):
                 result = self._handle_result(xpathObj, doc)
             finally:
                 if use_write_lock:
+                    if defers_frees:
+                        _endDeferredFrees(&deferred_frees, doc)
                     doc.unlock_write()
                 else:
                     doc.unlock_read()

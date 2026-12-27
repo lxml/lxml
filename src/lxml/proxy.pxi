@@ -10,9 +10,31 @@ cdef extern from *:
         #define PyUnstable_EnableTryIncRef(obj)
     #endif
 
+    /* xmlNode->_private of a node whose free is deferred (see _deferFree()):  the index of the
+       node in the list of deferred frees, shifted by two bits and tagged with bit 1, which is 0
+       in the (aligned) pointers to proxies.  It keeps the tree of the node from being freed,
+       but it is not a proxy. */
+    #define __lxml_is_deferred_free(ptr)  (((size_t) (ptr)) & 2)
+    #define __lxml_deferred_free_tag(index)  ((void*) ((((size_t) (index)) << 2) | 2))
+    #define __lxml_deferred_free_index(ptr)  ((Py_ssize_t) (((size_t) (ptr)) >> 2))
+
+    /* The list of evaluations that defer frees is changed under a lock, but read without it
+       to see if there are any. */
+    #if defined(__GNUC__) || defined(__clang__)
+        #define __lxml_load_ptr_relaxed(ptr)  __atomic_load_n((ptr), __ATOMIC_RELAXED)
+        #define __lxml_store_ptr_relaxed(ptr, value)  __atomic_store_n((ptr), (value), __ATOMIC_RELAXED)
+    #elif defined(Py_ATOMIC_H)
+        #define __lxml_load_ptr_relaxed(ptr)  _Py_atomic_load_ptr_relaxed(ptr)
+        #define __lxml_store_ptr_relaxed(ptr, value)  _Py_atomic_store_ptr_relaxed((ptr), (value))
+    #else
+        /* Without free-threading, the GIL serialises the accesses. */
+        #define __lxml_load_ptr_relaxed(ptr)  (*(void * volatile *) (ptr))
+        #define __lxml_store_ptr_relaxed(ptr, value)  (*(void * volatile *) (ptr) = (value))
+    #endif
+
     static CYTHON_INLINE PyObject* _lx__getProxy(xmlNode *c_node) {
         PyObject *proxy;
-        if (c_node && c_node->_private) {
+        if (c_node && c_node->_private && !__lxml_is_deferred_free(c_node->_private)) {
             proxy = c_node->_private;
             #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030e0000 && defined(Py_GIL_DISABLED)
             /* In FT-Python, prevent concurrent disposal and resurrection. */
@@ -32,6 +54,12 @@ cdef extern from *:
     }
     """
     _Element getProxy "_lx__getProxy" (xmlNode* c_node)
+
+    bint is_deferred_free "__lxml_is_deferred_free" (void* ptr) noexcept nogil
+    void* deferred_free_tag "__lxml_deferred_free_tag" (Py_ssize_t index) noexcept nogil
+    Py_ssize_t deferred_free_index "__lxml_deferred_free_index" (void* ptr) noexcept nogil
+    void* load_ptr_relaxed "__lxml_load_ptr_relaxed" (void** ptr) noexcept nogil
+    void store_ptr_relaxed "__lxml_store_ptr_relaxed" (void** ptr, void* value) noexcept nogil
 
     void PyUnstable_EnableTryIncRef(object o)
     # Enables subsequent uses of PyUnstable_TryIncRef() on obj.
@@ -209,6 +237,9 @@ cdef int attemptDeallocation(xmlNode* c_node) noexcept:
         #print "not freeing, node is NULL"
         return 0
     c_top = getDeallocationTop(c_node)
+    if c_top is not NULL and _deferFree(c_top):
+        # Kept alive for now, like a tree that a proxy refers to.
+        return 0
     return freeSubtree(c_top)
 
 
@@ -312,6 +343,260 @@ cdef int canDeallocateChildNodes(xmlNode* c_parent) noexcept:
         return 0
     tree.END_FOR_EACH_ELEMENT_FROM(c_node)
     return 1
+
+################################################################################
+# deferred freeing of nodes that libxml2 or libxslt may still use
+#
+# XPath evaluations with extension functions and XSLT transformations with extensions
+# call Python code while libxml2 and libxslt keep pointers to nodes of the document, e.g.
+# in node sets, in the context node or in XSLT variables.  If that code changes the tree,
+# lxml would free nodes that they still use:  a removed subtree when its last proxy goes
+# away (or right away if it has none), and text nodes and attributes that it replaces or
+# deletes.  So while such an evaluation holds the write lock of a document, lxml keeps the
+# nodes of that document that it would free in a list of the evaluation (_deferFree()),
+# and frees them after the evaluation has converted its result, if nothing uses them then
+# (_endDeferredFrees()).
+#
+# A kept node stores its index in the list in '_private', with a tag that tells it from a
+# proxy (see _lx__getProxy()).  Like a proxy, this keeps its tree from being freed.  Of a
+# removed subtree, the list only takes the left-most top node, which has no proxy (else
+# the subtree would not be freed), so nothing can attach the node to a tree or move it to
+# another document.  Text nodes and attributes are unlinked from the tree, which they
+# cannot become part of again.  If a kept node gets a proxy, e.g. in the result of the
+# evaluation, it leaves the list (_cancelDeferredFree()), and its proxy keeps it alive.
+
+cdef struct _DeferredFrees:
+    xmlDoc* c_doc
+    xmlNode** c_nodes
+    Py_ssize_t count
+    Py_ssize_t capacity
+    void* next  # _DeferredFrees*
+
+# The evaluations that defer frees (a list of _DeferredFrees), under '_deferred_frees_lock'.
+cdef void* _deferred_frees = NULL
+cdef cython.pymutex _deferred_frees_lock
+
+
+cdef bint _beginDeferredFrees(_DeferredFrees* deferred, _Document doc) noexcept:
+    """Keep the nodes of the document that lxml would free until _endDeferredFrees().
+    The caller holds the write lock of the document.
+
+    Returns False if an outer evaluation of the document keeps them already.
+    """
+    _deferred_frees_lock.acquire()
+    if _findDeferredFrees(doc._c_doc) is not NULL:
+        _deferred_frees_lock.release()
+        return False
+    deferred.c_doc = doc._c_doc
+    deferred.c_nodes = NULL
+    deferred.count = deferred.capacity = 0
+    deferred.next = _deferred_frees
+    store_ptr_relaxed(&_deferred_frees, deferred)
+    _deferred_frees_lock.release()
+    return True
+
+
+cdef _DeferredFrees* _findDeferredFrees(xmlDoc* c_doc) noexcept:
+    """Return the evaluation that keeps the nodes of the document, or NULL.
+    Must be called under '_deferred_frees_lock'.
+    """
+    cdef _DeferredFrees* deferred = <_DeferredFrees*> _deferred_frees
+    while deferred is not NULL and deferred.c_doc is not c_doc:
+        deferred = <_DeferredFrees*> deferred.next
+    return deferred
+
+
+cdef bint _addDeferredFree(_DeferredFrees* deferred, xmlNode* c_node) noexcept:
+    """Add a node to the list, under '_deferred_frees_lock'.
+    Returns False if out of memory.
+    """
+    cdef xmlNode** c_nodes
+    if deferred.count >= deferred.capacity:
+        c_nodes = <xmlNode**> python.lxml_realloc(
+            deferred.c_nodes, deferred.capacity * 2 + 8, sizeof(xmlNode*))
+        if c_nodes is NULL:
+            return False
+        deferred.c_nodes = c_nodes
+        deferred.capacity = deferred.capacity * 2 + 8
+    c_node._private = deferred_free_tag(deferred.count)
+    deferred.c_nodes[deferred.count] = c_node
+    deferred.count += 1
+    return True
+
+
+@cython.linetrace(False)
+@cython.profile(False)
+cdef inline bint _deferFree(xmlNode* c_node) noexcept:
+    """Keep a node that the caller would free now, if an evaluation keeps the nodes of its
+    document (see _beginDeferredFrees()):  the left-most top node of a removed subtree, or
+    an unlinked text node.  Returns True if it was kept.
+    """
+    if load_ptr_relaxed(&_deferred_frees) is NULL:
+        return False
+    return _deferFreeOfDocument(c_node)
+
+
+cdef bint _deferFreeOfDocument(xmlNode* c_node) noexcept:
+    cdef _DeferredFrees* deferred
+    cdef bint kept = False
+    _deferred_frees_lock.acquire()
+    deferred = _findDeferredFrees(c_node.doc)
+    if deferred is not NULL:
+        # If out of memory, the caller frees the node, as before.
+        kept = _addDeferredFree(deferred, c_node)
+    _deferred_frees_lock.release()
+    return kept
+
+
+cdef void _cancelDeferredFree(xmlNode* c_node) noexcept:
+    """Remove a kept node from its list before it gets a proxy, which keeps it alive then.
+    """
+    cdef _DeferredFrees* deferred
+    cdef xmlNode* c_last
+    cdef Py_ssize_t i
+    _deferred_frees_lock.acquire()
+    i = deferred_free_index(c_node._private)
+    deferred = _findDeferredFrees(c_node.doc)
+    if deferred is not NULL and i < deferred.count and deferred.c_nodes[i] is c_node:
+        deferred.count -= 1
+        c_last = deferred.c_nodes[deferred.count]
+        deferred.c_nodes[i] = c_last
+        c_last._private = deferred_free_tag(i)
+    c_node._private = NULL
+    _deferred_frees_lock.release()
+
+
+cdef void _endDeferredFrees(_DeferredFrees* deferred, _Document doc) noexcept:
+    """Stop keeping the nodes of the document (see _beginDeferredFrees()) and free those
+    that nothing uses any more.  The caller holds the write lock of the document and has
+    converted and freed the result of the evaluation.
+    """
+    cdef void** link
+    cdef xmlNode** c_nodes
+    cdef xmlNode* c_node
+    cdef xmlNode* c_top
+    cdef Py_ssize_t i, count, free_count = 0
+    _deferred_frees_lock.acquire()
+    link = &_deferred_frees
+    while link[0] is not <void*> deferred:
+        link = &(<_DeferredFrees*> link[0]).next
+    store_ptr_relaxed(link, deferred.next)
+    c_nodes = deferred.c_nodes
+    count = deferred.count
+    _deferred_frees_lock.release()
+    if c_nodes is NULL:
+        return
+
+    # Proxies, e.g. in the result, may keep the removed subtrees alive.  Look at all of
+    # them before freeing any.
+    doc.lock_proxies()
+    for i in range(count):
+        c_node = c_nodes[i]
+        if c_node._private is not deferred_free_tag(i):
+            continue  # (not expected)
+        c_node._private = NULL
+        if c_node.type == tree.XML_ATTRIBUTE_NODE:
+            c_top = c_node
+        else:
+            c_top = getDeallocationTop(c_node)
+            if c_top is NULL:
+                continue
+        c_nodes[free_count] = c_top
+        free_count += 1
+    doc.unlock_proxies()
+
+    for c_node in c_nodes[:free_count]:
+        if c_node.type == tree.XML_ATTRIBUTE_NODE:
+            _freeRemovedAttribute(<xmlAttr*> c_node)
+        else:
+            freeSubtree(c_node)
+    python.lxml_free(c_nodes)
+
+
+@cython.linetrace(False)
+@cython.profile(False)
+cdef inline void _freeUnlinkedNode(xmlNode* c_node) noexcept:
+    """Free a node that was unlinked from the tree, e.g. a text node, unless an evaluation
+    may still use it (see _deferFree()).
+    """
+    if not _deferFree(c_node):
+        tree.xmlFreeNode(c_node)
+
+
+@cython.linetrace(False)
+@cython.profile(False)
+cdef inline void _removeAttribute(xmlAttr* c_attr) noexcept:
+    """Remove an attribute from its element and free it, like xmlRemoveProp(), unless an
+    evaluation may still use it (see _deferAttributeFree()).
+    """
+    if load_ptr_relaxed(&_deferred_frees) is NULL or not _deferAttributeFree(c_attr):
+        tree.xmlRemoveProp(c_attr)
+
+
+cdef void _removeAttributes(xmlNode* c_node) noexcept:
+    """Remove and free all attributes of an element.
+    """
+    cdef xmlAttr* c_attr = c_node.properties
+    cdef xmlAttr* c_next
+    if c_attr is NULL:
+        return
+    if load_ptr_relaxed(&_deferred_frees) is not NULL:
+        while c_attr is not NULL:
+            c_next = c_attr.next
+            _removeAttribute(c_attr)
+            c_attr = c_next
+        return
+    c_node.properties = NULL
+    tree.xmlFreePropList(c_attr)
+
+
+cdef bint _deferAttributeFree(xmlAttr* c_attr) noexcept:
+    """Remove an attribute from its element and keep it, if an evaluation keeps the nodes
+    of its document (see _deferFree()).  Returns False if the caller must remove and free it.
+
+    The attribute keeps its parent, which libxml2 uses to sort attributes in node sets, and
+    gets a copy of its namespace, whose declaration may be removed if nothing else uses it.
+    """
+    cdef _DeferredFrees* deferred
+    cdef xmlNs* c_ns = NULL
+    cdef bint kept = False
+    if c_attr.type != tree.XML_ATTRIBUTE_NODE or c_attr.parent is NULL:
+        return False
+    _deferred_frees_lock.acquire()
+    deferred = _findDeferredFrees(c_attr.doc)
+    if deferred is not NULL and c_attr.ns is not NULL and c_attr.ns is not c_attr.doc.oldNs:
+        c_ns = tree.xmlNewNs(NULL, c_attr.ns.href, c_attr.ns.prefix)
+        if c_ns is NULL:
+            deferred = NULL
+    if deferred is not NULL and _addDeferredFree(deferred, <xmlNode*> c_attr):
+        # Unlink it as xmlRemoveProp() does, except for the parent, and remove the ID now.
+        if c_attr.atype == tree.XML_ATTRIBUTE_ID:
+            tree.xmlRemoveID(c_attr.doc, c_attr)
+        if c_attr.prev is not NULL:
+            c_attr.prev.next = c_attr.next
+        else:
+            c_attr.parent.properties = c_attr.next
+        if c_attr.next is not NULL:
+            c_attr.next.prev = c_attr.prev
+        c_attr.next = c_attr.prev = NULL
+        if c_ns is not NULL:
+            c_attr.ns = c_ns
+        kept = True
+    elif c_ns is not NULL:
+        tree.xmlFreeNs(c_ns)
+    _deferred_frees_lock.release()
+    return kept
+
+
+cdef void _freeRemovedAttribute(xmlAttr* c_attr) noexcept:
+    """Free an attribute that _deferAttributeFree() kept, and the copy of its namespace.
+    """
+    cdef xmlNs* c_ns = c_attr.ns
+    if c_ns is c_attr.doc.oldNs:
+        c_ns = NULL  # not a copy
+    tree.xmlFreeNode(<xmlNode*> c_attr)
+    if c_ns is not NULL:
+        tree.xmlFreeNs(c_ns)
 
 ################################################################################
 # fix _Document references and namespaces when a node changes documents

@@ -77,7 +77,7 @@ cdef void _strip_attributes(xmlNode* c_node, _MultiTagMatcher matcher) noexcept:
         while c_attr is not NULL:
             c_next_attr = c_attr.next
             if matcher.matchesAttribute(c_attr):
-                tree.xmlRemoveProp(c_attr)
+                _removeAttribute(c_attr)
             c_attr = c_next_attr
     tree.END_FOR_EACH_ELEMENT_FROM(c_node)
 
