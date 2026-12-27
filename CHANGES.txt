@@ -113,6 +113,11 @@ Bugs fixed
 
 * Parsing from a file path in the soupparser did not close the file it opened.
 
+* ``copy.deepcopy()`` of an ``ElementTree`` lost the DOCTYPE after an XSLT transformation of the
+  tree, which unlinks the internal DTD subset from the children of the document, and it reversed
+  the order of the comments and processing instructions after the root element.
+  Patch by Pierre-Yves Le Borgne.
+
 * LP#2175761: Resolvers that returned a string with a ``base_url`` leaked a copy of the URL with
   libxml2 2.14 and later.
   Patch by Pierre-Yves Le Borgne.
