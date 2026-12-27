@@ -167,17 +167,17 @@ cdef bytes _tostringC14N(element_or_tree, bint exclusive, bint with_comments, in
     cdef _Document doc
     cdef _Element element
     cdef xmlChar **c_inclusive_ns_prefixes = NULL
-    cdef bint write_locked = False
 
     if isinstance(element_or_tree, _Element):
         element = <_Element> element_or_tree
         _assertValidNode(element)
         doc = element._doc
-        write_locked = doc.lock_fakedoc(element._c_node, False)
+        # C14N does not need to change the tree for a sub-element.
+        doc.lock_read()
         try:
-            c_doc = _plainFakeRootDoc(doc, element._c_node, 0)
+            c_doc = _readOnlyFakeRootDoc(doc._c_doc, element._c_node, 0)
         except:
-            doc.unlock_fakedoc(write_locked)
+            doc.unlock_read()
             raise
     else:
         doc = _documentOrRaise(element_or_tree)
@@ -195,11 +195,9 @@ cdef bytes _tostringC14N(element_or_tree, bint exclusive, bint with_comments, in
                 c_doc, NULL, exclusive, c_inclusive_ns_prefixes, with_comments, &c_buffer)
 
     finally:
-        if element is None:
-            doc.unlock_read()
-        else:
-            _destroyFakeDoc(doc._c_doc, c_doc)
-            doc.unlock_fakedoc(write_locked)
+        if element is not None:
+            _destroyReadOnlyFakeDoc(doc._c_doc, c_doc)
+        doc.unlock_read()
 
         if c_inclusive_ns_prefixes is not NULL:
            python.lxml_free(c_inclusive_ns_prefixes)
@@ -871,10 +869,11 @@ cdef _tofilelikeC14N(f, _Element element, bint exclusive, bint with_comments,
     cdef int bytes_count, error = 0
 
     doc = element._doc
-    cdef bint write_locked = doc.lock_fakedoc(element._c_node)
+    # C14N does not need to change the tree for a sub-element.
+    doc.lock_read()
     try:
         c_base_doc = element._c_node.doc
-        c_doc = _fakeRootDoc(doc, element._c_node)
+        c_doc = _readOnlyFakeRootDoc(c_base_doc, element._c_node, 1)
 
         c_inclusive_ns_prefixes = (
             _convert_ns_prefixes(doc, inclusive_ns_prefixes)
@@ -913,8 +912,8 @@ cdef _tofilelikeC14N(f, _Element element, bint exclusive, bint with_comments,
             raise TypeError(f"File or filename expected, got '{python._fqtypename(f)}'")
     finally:
         if c_doc is not NULL:
-            _destroyFakeDoc(c_base_doc, c_doc)
-        doc.unlock_fakedoc(write_locked)
+            _destroyReadOnlyFakeDoc(c_base_doc, c_doc)
+        doc.unlock_read()
         if c_inclusive_ns_prefixes is not NULL:
             python.lxml_free(c_inclusive_ns_prefixes)
 

@@ -134,6 +134,15 @@ cdef xmlDoc* _plainFakeRootDoc(_Document base_doc, xmlNode* c_node,
     c_doc.children = c_new_root
     return c_doc
 
+cdef void _adoptFakeRootChildList(xmlDoc* c_doc) noexcept:
+    # Let the original element of a fake root document take over the current child list of
+    # the fake root, e.g. after libxslt removed whitespace from it.  The children keep the
+    # fake root as their parent until _destroyFakeDoc().
+    cdef xmlNode* c_fake_root = tree.xmlDocGetRootElement(c_doc)
+    cdef xmlNode* c_original_node = <xmlNode*>c_doc._private
+    c_original_node.children = c_fake_root.children
+    c_original_node.last = c_fake_root.last
+
 cdef void _destroyFakeDoc(xmlDoc* c_base_doc, xmlDoc* c_doc) noexcept:
     # delete a temporary document
     cdef xmlNode* c_child
@@ -161,6 +170,51 @@ cdef void _destroyFakeDoc(xmlDoc* c_base_doc, xmlDoc* c_doc) noexcept:
         c_parent.last = c_last
 
     # prevent recursive removal of children
+    c_root.children = c_root.last = NULL
+    tree.xmlFreeDoc(c_doc)
+
+cdef xmlDoc* _readOnlyFakeRootDoc(xmlDoc* c_base_doc, xmlNode* c_node,
+                                  bint with_siblings) except NULL:
+    """Build a temporary document whose root element is a shallow copy of 'c_node' that
+    shares its children, like _plainFakeRootDoc(), but without changing the tree: the
+    children keep their parent pointers.  The read lock of the document is enough.
+
+    Only code that walks down from the document node is safe on it, and code that walks
+    up through the parent pointers must only use them to look up namespaces and inherited
+    attributes, as libxml2's C14N does.  Code that leaves an element through its parent
+    pointer (XPath, validators, xmlsave, deep copies) would walk out of the document.
+
+    The temporary document has no names dictionary, so that building it does not touch
+    the dictionary of the original document, which other threads may change meanwhile.
+    Always call _destroyReadOnlyFakeDoc() after use!
+    """
+    cdef xmlNode* c_new_root
+    cdef xmlDoc* c_doc
+    if not _needsFakeRootDoc(c_base_doc, c_node, with_siblings):
+        # already the root node, no siblings
+        return c_base_doc
+
+    c_doc = tree.xmlCopyDoc(c_base_doc, 0)  # non recursive, no dictionary
+    if c_doc is NULL:
+        raise MemoryError()
+    c_new_root = tree.xmlDocCopyNode(c_node, c_doc, 2)  # non recursive
+    if c_new_root is NULL:
+        tree.xmlFreeDoc(c_doc)
+        raise MemoryError()
+    tree.xmlDocSetRootElement(c_doc, c_new_root)
+    _copyParentNamespaces(c_node, c_new_root)
+    c_new_root.children = c_node.children
+    c_new_root.last = c_node.last
+    c_doc._private = c_node
+    return c_doc
+
+cdef void _destroyReadOnlyFakeDoc(xmlDoc* c_base_doc, xmlDoc* c_doc) noexcept:
+    # delete a temporary document of _readOnlyFakeRootDoc()
+    cdef xmlNode* c_root
+    if c_doc is c_base_doc:
+        return
+    c_root = tree.xmlDocGetRootElement(c_doc)
+    # prevent recursive removal of the shared children
     c_root.children = c_root.last = NULL
     tree.xmlFreeDoc(c_doc)
 
