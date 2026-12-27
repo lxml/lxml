@@ -416,20 +416,22 @@ class ClassLookupTestCase(HelperTestCase):
 
     def test_init_uses_subelement_as_root(self):
         # ElementBase._init() may serialise or inspect its element as the root of a
-        # (temporary) document, which needs the write lock for non-root elements.
-        def canonicalise(element):
+        # (temporary) document.  XPath on it needs the write lock for non-root elements.
+        def inspect(element):
             element.c14n = self.etree.tostring(element, method='c14n')
             if len(element):
-                element.child_path = self.etree.ElementTree(element).getpath(element[0])
+                tree = self.etree.ElementTree(element)
+                element.child_path = tree.getpath(element[0])
+                element.child_tags = [child.tag for child in tree.xpath('/*/*')]
 
         results = []
 
         def parse_and_access():
-            element = self._parse_with_init(canonicalise)[1]
-            results.append((element.c14n, element.child_path))
+            element = self._parse_with_init(inspect)[1]
+            results.append((element.c14n, element.child_path, element.child_tags))
 
         self._run_bounded(parse_and_access)
-        self.assertEqual([(b'<b><c></c></b>', '/b/c')], results)
+        self.assertEqual([(b'<b><c></c></b>', '/b/c', ['c'])], results)
 
     def test_lookup_without_fallback(self):
         class Lookup(etree.CustomElementClassLookup):

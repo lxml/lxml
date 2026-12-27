@@ -1512,6 +1512,29 @@ class ETreeXSLTExtFuncTestCase(HelperTestCase):
         etree.SubElement(a, 'd')
         self.assertEqual(['b', 'c', 'd'], [child.tag for child in a])
 
+    def test_extension_uses_stripped_element_input(self):
+        # LP#583249: xsl:strip-space removes whitespace from the children of the input
+        # element (not the root element) before the extension function uses the element.
+        root = etree.XML('<root><a> <b/> </a></root>')
+        a = root[0]
+
+        def append(ctxt):
+            etree.SubElement(a, 'c')
+            return ' '.join(child.tag for child in a)
+
+        style = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:myns="testns"
+    exclude-result-prefixes="myns">
+  <xsl:strip-space elements="*"/>
+  <xsl:template match="/"><A><xsl:value-of select="myns:append()"/></A></xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'append'): append})
+
+        self.assertEqual(b'<A>b c</A>', etree.tostring(style(a)))
+        self.assertEqual(['b', 'c'], [child.tag for child in a])
+        self.assertEqual(b'<root><a><b/><c/></a></root>', etree.tostring(root))
+
     def test_extensions_modify_documents_of_input_parser(self):
         # Extension functions can modify documents that share the parser (and the lock) of
         # the input document.

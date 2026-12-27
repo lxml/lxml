@@ -380,7 +380,11 @@ cdef class DTD(_Validator):
         valid_ctxt.userData = NULL
 
         # xmlValidateDtd() modifies the document (its DTD pointers and ID/IDREF tables).
-        doc.lock_write()
+        try:
+            doc.lock_write()
+        except BaseException:
+            dtdvalid.xmlFreeValidCtxt(valid_ctxt)
+            raise
         # Validation adds IDs and declarations to hash tables that use the names dict.
         names_dict = doc.lock_dict_owned()
         try:

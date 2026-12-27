@@ -156,11 +156,15 @@ cdef class RelaxNG(_Validator):
 
         cdef bint uses_id_types = self._uses_id_types
         cdef bint write_locked = uses_id_types
-        if uses_id_types:
-            # Validation adds attributes to the ID and IDREF tables of the document.
-            doc.lock_write()
-        else:
-            write_locked = doc.lock_fakedoc(root_node._c_node)
+        try:
+            if uses_id_types:
+                # Validation adds attributes to the ID and IDREF tables of the document.
+                doc.lock_write()
+            else:
+                write_locked = doc.lock_fakedoc(root_node._c_node)
+        except BaseException:
+            relaxng.xmlRelaxNGFreeValidCtxt(valid_ctxt)
+            raise
         try:
             self._error_log.clear()
             # Need a cast here because older libxml2 releases do not use 'const' in the functype.
