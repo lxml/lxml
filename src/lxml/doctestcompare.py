@@ -151,7 +151,7 @@ class LXMLOutputChecker(doctest.OutputChecker):
                 got_first = got_children.pop(0)
                 if not self.compare_docs(want_first, got_first):
                     return False
-                if not got_children and want_first.tail == '...':
+                if not want_children and strip(want_first.tail) == '...':
                     break
         return True
 
