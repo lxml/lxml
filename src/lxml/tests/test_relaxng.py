@@ -3,6 +3,7 @@ Test cases related to RelaxNG parsing and validation
 """
 
 
+import threading
 import unittest
 
 from .common_imports import (
@@ -165,6 +166,107 @@ class ETreeRelaxNGTestCase(HelperTestCase):
             schema = etree.RelaxNG(file=f)
         finally:
             f.close()
+
+    def _parser_resolving(self, url, data):
+        # A parser whose resolver returns the data for the URL and records the requested URLs.
+        requests = []
+
+        class Resolver(etree.Resolver):
+            def resolve(self, system_url, public_id, context):
+                requests.append(system_url)
+                if system_url == url:
+                    return self.resolve_string(data, context)
+
+        parser = etree.XMLParser()
+        parser.resolvers.add(Resolver())
+        return parser, requests
+
+    def test_relaxng_include_resolver(self):
+        # libxml2 loads included grammars with a parser of its own, which did not use the
+        # resolvers of the schema document's parser.
+        parser, requests = self._parser_resolving('honk:included.rng', '''\
+<grammar xmlns="http://relaxng.org/ns/structure/1.0">
+  <start><element name="b"><empty/></element></start>
+</grammar>
+''')
+        schema = etree.RelaxNG(etree.XML('''\
+<grammar xmlns="http://relaxng.org/ns/structure/1.0">
+  <include href="honk:included.rng"/>
+</grammar>
+''', parser))
+        self.assertEqual(['honk:included.rng'], requests)
+        self.assertTrue(schema.validate(self.parse('<b/>')))
+        self.assertFalse(schema.validate(self.parse('<c/>')))
+
+    def test_relaxng_external_ref_resolver(self):
+        parser, requests = self._parser_resolving('honk:referenced.rng', '''\
+<element name="b" xmlns="http://relaxng.org/ns/structure/1.0"><empty/></element>
+''')
+        schema = etree.RelaxNG(etree.XML('''\
+<element name="a" xmlns="http://relaxng.org/ns/structure/1.0">
+  <externalRef href="honk:referenced.rng"/>
+</element>
+''', parser))
+        self.assertEqual(['honk:referenced.rng'], requests)
+        self.assertTrue(schema.validate(self.parse('<a><b/></a>')))
+        self.assertFalse(schema.validate(self.parse('<a><c/></a>')))
+
+    def test_relaxng_include_resolver_error(self):
+        # The exception of the resolver propagates instead of reappearing in the next run
+        # of the parser.
+        class FailingResolver(etree.Resolver):
+            def resolve(self, system_url, public_id, context):
+                raise ValueError(system_url)
+
+        parser = etree.XMLParser()
+        parser.resolvers.add(FailingResolver())
+        schema_root = etree.XML('''\
+<grammar xmlns="http://relaxng.org/ns/structure/1.0">
+  <include href="honk:included.rng"/>
+</grammar>
+''', parser)
+        with self.assertRaises(ValueError) as cm:
+            etree.RelaxNG(schema_root)
+        self.assertEqual('honk:included.rng', str(cm.exception))
+        self.assertEqual('a', etree.XML('<a/>', parser).tag)
+
+    def test_relaxng_include_resolver_changes_document(self):
+        # The resolvers run without the lock of the schema document, which all documents
+        # of its parser share, so they can change these documents.
+        class Resolver(etree.Resolver):
+            def resolve(self, system_url, public_id, context):
+                grammar = etree.XML('''\
+<grammar xmlns="http://relaxng.org/ns/structure/1.0">
+  <start><element name="x"><empty/></element></start>
+</grammar>
+''', parser)
+                grammar[0][0].set('name', 'b')
+                return self.resolve_string(etree.tostring(grammar), context)
+
+        parser = etree.XMLParser()
+        parser.resolvers.add(Resolver())
+        schema_root = etree.XML('''\
+<grammar xmlns="http://relaxng.org/ns/structure/1.0">
+  <include href="honk:included.rng"/>
+</grammar>
+''', parser)
+
+        outcome = []
+
+        def build_schema():
+            try:
+                outcome.append(etree.RelaxNG(schema_root))
+            except BaseException as exc:
+                outcome.append(exc)
+
+        # In a thread, so that a deadlock fails the test instead of blocking the test run.
+        thread = threading.Thread(target=build_schema, daemon=True)
+        thread.start()
+        thread.join(60)
+        self.assertFalse(thread.is_alive(), "RelaxNG() deadlocked")
+        if isinstance(outcome[0], BaseException):
+            raise outcome[0]
+        self.assertTrue(outcome[0].validate(self.parse('<b/>')))
 
     def test_relaxng_shortcut(self):
         tree_valid = self.parse('<a><b></b></a>')
