@@ -419,7 +419,7 @@ cdef class RWLock:
         # Unlock the first reader.
         self._readers_wait_lock.release()
 
-    cdef void _wait_for_pending_readers_to_start(self):
+    cdef void _wait_for_pending_readers_to_start(self) noexcept:
         """Wait for any pending readers to start running after a writer unblocked them."""
         while atomic_load(&self._readers_waiting) > 0:
             yield_gil()
