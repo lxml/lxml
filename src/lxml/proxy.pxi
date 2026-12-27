@@ -416,6 +416,136 @@ cdef void _cleanUpFromNamespaceAdaptation(xmlNode* c_start_node,
             c_ns.next = c_del_ns_list
 
 
+cdef bint _hasDefaultNs(xmlNode* c_node) noexcept:
+    """Whether a non-empty default namespace declaration (xmlns="...") is in scope
+    at c_node (an element, a document or NULL).
+
+    An element without namespace is not in the scope of a non-empty default namespace
+    unless it declares one itself, as lxml makes sure (LP#1424232).  So the search can
+    stop there, and at an element in the default namespace, instead of going up to the
+    root in documents without namespaces or with a default namespace.
+    """
+    cdef xmlNs* c_ns
+    while c_node is not NULL and c_node.type == tree.XML_ELEMENT_NODE:
+        c_ns = c_node.nsDef
+        while c_ns is not NULL:
+            if c_ns.prefix is NULL:
+                return c_ns.href is not NULL and c_ns.href[0] != c'\0'
+            c_ns = c_ns.next
+        c_ns = c_node.ns
+        if c_ns is NULL:
+            return False
+        if c_ns.prefix is NULL:
+            return c_ns.href is not NULL and c_ns.href[0] != c'\0'
+        c_node = c_node.parent
+    return False
+
+
+cdef bint _declaresDefaultNs(xmlNode* c_element) noexcept:
+    """Whether the element itself declares a non-empty default namespace."""
+    cdef xmlNs* c_ns = c_element.nsDef
+    while c_ns is not NULL:
+        if c_ns.prefix is NULL and c_ns.href is not NULL and c_ns.href[0] != c'\0':
+            return True
+        c_ns = c_ns.next
+    return False
+
+
+cdef int _undeclareDefaultNs(xmlNode* c_element) except -1:
+    """Declare xmlns="" on an element without namespace that is in the scope of a non-empty
+    default namespace declaration of an ancestor, which would put it into that namespace when
+    it is serialised (LP#1424232).  The element's own default namespace declaration, if it
+    has one, is left alone.
+    """
+    cdef xmlNs* c_ns = c_element.nsDef
+    while c_ns is not NULL:
+        if c_ns.prefix is NULL:
+            return 0
+        c_ns = c_ns.next
+    if _hasDefaultNs(c_element.parent):
+        if tree.xmlNewNs(c_element, <const_xmlChar*>b'', NULL) is NULL:
+            raise MemoryError()
+    return 0
+
+
+cdef int _removeFromDefaultNs(_Document doc, xmlNode* c_element) except -1:
+    """Keep an element that lost its namespace (to a new tag) out of a default namespace
+    when it is serialised (LP#1424232).
+
+    If the element declares a default namespace itself, the declaration is removed, or
+    gets a new prefix if elements or attributes below the element use it.  A non-empty
+    default namespace of the ancestors is undeclared with xmlns="".
+    """
+    cdef xmlNs* c_default_ns = c_element.nsDef
+    cdef xmlNs* c_undeclaration = NULL
+    cdef xmlNs* c_ns
+    cdef xmlNs** c_nsdef
+    cdef xmlNode* c_node
+    cdef xmlNode* c_attr
+    cdef xmlChar* c_prefix = NULL
+    cdef bint used = False
+
+    while c_default_ns is not NULL and c_default_ns.prefix is not NULL:
+        c_default_ns = c_default_ns.next
+    if c_default_ns is NULL:
+        return _undeclareDefaultNs(c_element)
+    if c_default_ns.href is NULL or c_default_ns.href[0] == c'\0':
+        return 0  # xmlns=""
+
+    # The element declares a default namespace.  Find out if nodes below use it and which
+    # prefixes they declare.
+    prefixes = set()
+    c_node = c_element
+    tree.BEGIN_FOR_EACH_ELEMENT_FROM(c_element, c_node, 0)
+    if c_node.type == tree.XML_ELEMENT_NODE:
+        if c_node.ns is c_default_ns:
+            used = True
+        c_attr = <xmlNode*>c_node.properties
+        while c_attr is not NULL:
+            if c_attr.ns is c_default_ns:
+                used = True
+            c_attr = c_attr.next
+        c_ns = c_node.nsDef
+        while c_ns is not NULL:
+            if c_ns.prefix is not NULL:
+                prefixes.add(c_ns.prefix)
+            c_ns = c_ns.next
+    tree.END_FOR_EACH_ELEMENT_FROM(c_node)
+
+    if used:
+        # a prefix that is neither in scope nor declared below
+        with cython.critical_section(_DEFAULT_NAMESPACE_PREFIXES):
+            prefix = _DEFAULT_NAMESPACE_PREFIXES.get(c_default_ns.href)
+        if prefix is None:
+            prefix = doc.buildNewPrefix()
+        while prefix in prefixes or tree.xmlSearchNs(doc._c_doc, c_element, _xcstr(prefix)) is not NULL:
+            prefix = doc.buildNewPrefix()
+        c_prefix = tree.xmlStrdup(_xcstr(prefix))
+        if c_prefix is NULL:
+            raise MemoryError()
+    if _hasDefaultNs(c_element.parent):
+        c_undeclaration = tree.xmlNewNs(NULL, <const_xmlChar*>b'', NULL)
+        if c_undeclaration is NULL:
+            tree.xmlFree(c_prefix)
+            raise MemoryError()
+
+    if used:
+        c_default_ns.prefix = c_prefix
+    else:
+        c_nsdef = &c_element.nsDef
+        while c_nsdef[0] is not c_default_ns:
+            c_nsdef = &c_nsdef[0].next
+        c_nsdef[0] = c_default_ns.next
+        c_default_ns.next = NULL
+        tree.xmlFreeNs(c_default_ns)
+    if c_undeclaration is not NULL:
+        c_nsdef = &c_element.nsDef
+        while c_nsdef[0] is not NULL:
+            c_nsdef = &c_nsdef[0].next
+        c_nsdef[0] = c_undeclaration
+    return 0
+
+
 cdef size_t _reconcileNamespaces(_Document doc, xmlNode* c_element) except? -1:
     """Reconcile namespace pointers in a node and its subtree.
 
@@ -428,6 +558,10 @@ cdef size_t _reconcileNamespaces(_Document doc, xmlNode* c_element) except? -1:
        or its ancestors with equivalent in-tree declarations (which may
        use a different prefix), declaring a namespace on the node when
        needed.
+
+    3) Undeclare the default namespace (xmlns="") on elements without
+       namespace that would end up in a default namespace of their new
+       ancestors when serialised.
 
     Declarations removed in step 1 are freed only after the full subtree
     has been traversed and all references to them have been replaced.
@@ -457,8 +591,12 @@ cdef size_t _reconcileNamespaces_locked(_Document doc, xmlNode* c_element) excep
     cdef _nscache c_ns_cache = [NULL, 0, 0]
     cdef xmlNs* c_del_ns_list = NULL
     cdef size_t proxy_count = 0
+    cdef bint check_default_ns
 
     c_start_node = c_element
+    # Only a default namespace declaration above or in the subtree can put elements
+    # without namespace into a namespace when serialised.
+    check_default_ns = _hasDefaultNs(c_element.parent)
 
     tree.BEGIN_FOR_EACH_FROM(c_element, c_element, 1)
     if tree._isElementOrXInclude(c_element):
@@ -468,6 +606,8 @@ cdef size_t _reconcileNamespaces_locked(_Document doc, xmlNode* c_element) excep
         # 1) cut out namespaces defined here that are already known by
         #    the ancestors
         if c_element.nsDef is not NULL:
+            if not check_default_ns:
+                check_default_ns = _declaresDefaultNs(c_element)
             try:
                 _stripRedundantNamespaceDeclarations(c_element, &c_ns_cache, &c_del_ns_list)
             except:
@@ -478,6 +618,14 @@ cdef size_t _reconcileNamespaces_locked(_Document doc, xmlNode* c_element) excep
         #    are declared in this document (i.e. on the node or its parents)
         if c_element.ns is not NULL:
             _fixCNs(doc, c_start_node, c_element, &c_ns_cache, c_del_ns_list)
+        elif check_default_ns and c_element.type == tree.XML_ELEMENT_NODE:
+            # 3) keep an element without namespace out of a default namespace
+            #    of its ancestors (LP#1424232)
+            try:
+                _undeclareDefaultNs(c_element)
+            except:
+                _cleanUpFromNamespaceAdaptation(c_start_node, &c_ns_cache, c_del_ns_list)
+                raise
 
         c_node = <xmlNode*>c_element.properties
         while c_node is not NULL:

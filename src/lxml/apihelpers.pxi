@@ -238,6 +238,9 @@ cdef _Element _makeSubElement(_Element parent, tag, text=None, tail=None,
 
         # add namespaces to node if necessary
         _setNodeNamespaces(c_node, parent._doc, ns_utf, nsmap)
+        if c_node.ns is NULL:
+            # keep the element out of a default namespace of the parent (LP#1424232)
+            _undeclareDefaultNs(c_node)
         _initNodeAttributes(c_node, parent._doc, attrib, extra_attrs)
         return _elementFactory(parent._doc, c_node)
     except:
@@ -425,6 +428,12 @@ cdef int _collectNsDefs(xmlNode* c_element, _ns_node_ref **_c_ns_list,
 
     c_nsdef = c_element.nsDef
     while c_nsdef is not NULL:
+        if (c_nsdef.prefix is NULL and c_nsdef.href is not NULL and c_nsdef.href[0] == c'\0'
+                and _hasDefaultNs(c_element.parent)):
+            # xmlns="" keeps the elements without namespace out of the default
+            # namespace of the parent (LP#1424232) => never collect it for removal
+            c_nsdef = c_nsdef.next
+            continue
         if c_ns_list_len >= c_ns_list_size:
             if c_ns_list is NULL:
                 c_ns_list_size = 20

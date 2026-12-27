@@ -1496,7 +1496,9 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
                 tree.xmlNodeSetName(self._c_node, _xcstr(name))
                 _unlockDict(names_dict)
                 if ns is None:
-                    self._c_node.ns = NULL
+                    if self._c_node.ns is not NULL:
+                        self._c_node.ns = NULL
+                        _removeFromDefaultNs(self._doc, self._c_node)
                 else:
                     self._doc._setNodeNs(self._c_node, _xcstr(ns))
                 self._tag = value
