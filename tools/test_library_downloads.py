@@ -66,8 +66,6 @@ class SourceLibrariesTest(unittest.TestCase):
             'https://download.gnome.org/sources/libxslt/1.1/libxslt-1.1.45.tar.xz',
         ])
 
-    @unittest.skipUnless(hasattr(hashlib, 'file_digest'),
-                         'archive checksums are only verified in Python 3.11+')
     def test_downloads_archive_again_if_its_checksum_does_not_match(self):
         archive = self.libs / 'libxml2-2.14.6.tar.xz'
         archive.write_bytes(b'truncated archive')
@@ -93,8 +91,6 @@ class SourceLibrariesTest(unittest.TestCase):
         patch('buildlibxml.time.sleep').start()
         return downloads
 
-    @unittest.skipUnless(hasattr(hashlib, 'file_digest'),
-                         'archive checksums are only verified in Python 3.11+')
     def test_downloads_libiconv_from_a_gnu_mirror_if_ftp_gnu_org_fails(self):
         self.add_checksum('libiconv-1.19.tar.gz', b'downloaded archive')
         downloads = self.serve_libiconv_only_from_mirror()
@@ -107,8 +103,6 @@ class SourceLibrariesTest(unittest.TestCase):
             'https://ftpmirror.gnu.org/libiconv/libiconv-1.19.tar.gz',
         ])
 
-    @unittest.skipUnless(hasattr(hashlib, 'file_digest'),
-                         'archive checksums are only verified in Python 3.11+')
     def test_downloads_zlib_from_github_if_zlib_net_serves_something_else(self):
         self.add_checksum('zlib-1.4.tar.gz', b'downloaded archive')
         downloads = []
