@@ -304,10 +304,17 @@ cdef class _ParserDictionaryContext:
         context._implied_parser_contexts.append(parser_context)
 
     cdef int popImpliedContext(self) except -1:
-        "Pop the current implied context object."
+        """Pop the current implied context object.
+
+        Raises the exception of a resolver that failed while the context was
+        implied, which the next run of its parser would raise otherwise.
+        """
         cdef _ParserDictionaryContext context
+        cdef _ParserContext implied_context
         context = self._findThreadParserContext()
-        context._implied_parser_contexts.pop()
+        implied_context = context._implied_parser_contexts.pop()
+        if implied_context is not None:
+            implied_context._raise_if_stored()
 
 cdef _ParserDictionaryContext __GLOBAL_PARSER_CONTEXT = _ParserDictionaryContext()
 __GLOBAL_PARSER_CONTEXT.initMainParserContext()

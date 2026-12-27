@@ -159,6 +159,11 @@ Bugs fixed
   serialised output.  HTML attribute names containing ``=`` are also rejected now, here and in ``htmlfile``.
   Patch by Anaya Williams.
 
+* The exception of a resolver that failed while ``XMLSchema()`` loaded an imported or included
+  schema, or while XInclude loaded a document, was not raised there, but by the next parse
+  with the same parser.  ``XMLSchema()`` and XInclude raise it now.
+  Patch by Pierre-Yves Le Borgne.
+
 * LP#2115529, GH#615: In PyPy, lxml did not release the GIL around calls into libxml2 and libxslt
   and did not lock parsers and XPath evaluators that are shared between threads.
   Threads that wait for each other could deadlock, e.g. a thread that parses a URL or pipe
