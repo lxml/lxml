@@ -384,7 +384,8 @@ cdef class DTD(_Validator):
         valid_ctxt.error = <dtdvalid.xmlValidityErrorFunc>_nullGenericErrorFunc
         valid_ctxt.userData = NULL
 
-        doc.lock_fakedoc()
+        # xmlValidateDtd() modifies the document (its DTD pointers and ID/IDREF tables).
+        doc.lock_write()
         # Validation adds IDs and declarations to hash tables that use the names dict.
         names_dict = doc.lock_dict_owned()
         try:
@@ -397,7 +398,7 @@ cdef class DTD(_Validator):
                 error_log.disconnect()
         finally:
             _unlockDictOwned(names_dict)
-            doc.unlock_fakedoc()
+            doc.unlock_write()
             dtdvalid.xmlFreeValidCtxt(valid_ctxt)
 
         self._set_validation_log(error_log, ret == 1)
