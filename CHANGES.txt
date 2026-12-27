@@ -206,6 +206,11 @@ Other changes
 * GH#647: Failures to download the library dependencies during the build are now retried from mirrors.
   Patch by Pierre-Yves Le Borgne.
 
+* The old ``manylinux2014`` wheels are built for i686, too.  A misspelt image option made
+  that build repeat the ``manylinux_2_28`` i686 build instead, which replaced the wheel of
+  the regular build.
+  Patch by Pierre-Yves Le Borgne.
+
 
 7.0.0b1 (2026-08-22)
 ====================
