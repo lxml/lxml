@@ -82,6 +82,37 @@ class HttpIOTestCase(HelperTestCase):
         root = self.etree.fromstring(data)
         self.assertEqual('a', root[0].tag)
 
+    @staticmethod
+    def _dtd_referencing(url):
+        return BytesIO(f'<!ENTITY % ext SYSTEM "{url}"> %ext;'.encode())
+
+    @needs_http
+    def test_dtd_entity_no_network(self):
+        # DTD() let libxml2 load the DTD and its external entities over the network,
+        # although the default parser forbids network access.
+        handler = HTTPRequestCollector(b'<!ELEMENT b EMPTY>')
+        with webserver(handler) as host_url:
+            try:
+                dtd = self.etree.DTD(self._dtd_referencing(host_url + 'ext.ent'))
+            except self.etree.DTDParseError:
+                pass
+            else:
+                self.assertFalse(dtd.validate(self.etree.XML(b"<b/>")))
+            self.assertRaises(self.etree.DTDParseError, self.etree.DTD, host_url + 'test.dtd')
+        self.assertEqual([], handler.requests)
+
+    @needs_http
+    def test_dtd_entity_network(self):
+        handler = HTTPRequestCollector(b'<!ELEMENT b EMPTY>')
+        self.etree.set_default_parser(self.etree.XMLParser(no_network=False))
+        try:
+            with webserver(handler) as host_url:
+                dtd = self.etree.DTD(self._dtd_referencing(host_url + 'ext.ent'))
+        finally:
+            self.etree.set_default_parser()
+        self.assertEqual([('/ext.ent', [])], handler.requests)
+        self.assertTrue(dtd.validate(self.etree.XML(b"<b/>")))
+
     @needs_http
     def test_network_dtd(self):
         data = [_bytes(textwrap.dedent(s)) for s in [
