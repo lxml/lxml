@@ -216,6 +216,12 @@ jobs:
             env: { STATIC_DEPS: false }
             #allowed_failure: true
 
+          # CPython with the system libraries of the latest Ubuntu
+          - os: ubuntu-latest
+            python-version: "3.14"
+            env: { STATIC_DEPS: false }
+            extra_hash: "-systemlibs"
+
           # MacOS sub-jobs
           # ==============
           #- os: macos-latest
