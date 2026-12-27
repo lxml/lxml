@@ -270,6 +270,27 @@ jobs:
           #  allowed_failure: true   # Unicode parsing fails in Py3
 
         exclude:
+          # Pull requests run macOS and Windows only with the oldest and the newest Python version
+          # and one free-threaded version.  Pushes run them with all versions.
+          - { os: "${{ github.event_name == 'pull_request' && 'macos-latest' || 'none' }}", python-version: "3.12" }
+          - { os: "${{ github.event_name == 'pull_request' && 'macos-latest' || 'none' }}", python-version: "3.13" }
+          - { os: "${{ github.event_name == 'pull_request' && 'macos-latest' || 'none' }}", python-version: "3.14" }
+          - { os: "${{ github.event_name == 'pull_request' && 'macos-latest' || 'none' }}", python-version: "3.15t" }
+          - { os: "${{ github.event_name == 'pull_request' && 'macos-latest' || 'none' }}", python-version: "3.16-dev" }
+          - { os: "${{ github.event_name == 'pull_request' && 'macos-latest' || 'none' }}", python-version: "3.16t-dev" }
+          - { os: "${{ github.event_name == 'pull_request' && 'windows-2022' || 'none' }}", python-version: "3.12" }
+          - { os: "${{ github.event_name == 'pull_request' && 'windows-2022' || 'none' }}", python-version: "3.13" }
+          - { os: "${{ github.event_name == 'pull_request' && 'windows-2022' || 'none' }}", python-version: "3.14" }
+          - { os: "${{ github.event_name == 'pull_request' && 'windows-2022' || 'none' }}", python-version: "3.15t" }
+          - { os: "${{ github.event_name == 'pull_request' && 'windows-2022' || 'none' }}", python-version: "3.16-dev" }
+          - { os: "${{ github.event_name == 'pull_request' && 'windows-2022' || 'none' }}", python-version: "3.16t-dev" }
+          - { os: "${{ github.event_name == 'pull_request' && 'windows-11-arm' || 'none' }}", python-version: "3.12" }
+          - { os: "${{ github.event_name == 'pull_request' && 'windows-11-arm' || 'none' }}", python-version: "3.13" }
+          - { os: "${{ github.event_name == 'pull_request' && 'windows-11-arm' || 'none' }}", python-version: "3.14" }
+          - { os: "${{ github.event_name == 'pull_request' && 'windows-11-arm' || 'none' }}", python-version: "3.15t" }
+          - { os: "${{ github.event_name == 'pull_request' && 'windows-11-arm' || 'none' }}", python-version: "3.16-dev" }
+          - { os: "${{ github.event_name == 'pull_request' && 'windows-11-arm' || 'none' }}", python-version: "3.16t-dev" }
+
           # Windows sub-jobs
           # ==============
           - os: windows-2022
