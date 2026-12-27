@@ -129,15 +129,6 @@ cdef xmlDoc* _plainFakeRootDoc(_Document base_doc, xmlNode* c_node,
     c_doc.children = c_new_root
     return c_doc
 
-cdef void _adoptFakeRootChildList(xmlDoc* c_doc) noexcept:
-    # Let the original element of a fake root document take over the current child list of
-    # the fake root, e.g. after libxslt removed whitespace from it.  The children keep the
-    # fake root as their parent until _destroyFakeDoc().
-    cdef xmlNode* c_fake_root = tree.xmlDocGetRootElement(c_doc)
-    cdef xmlNode* c_original_node = <xmlNode*>c_doc._private
-    c_original_node.children = c_fake_root.children
-    c_original_node.last = c_fake_root.last
-
 cdef void _destroyFakeDoc(xmlDoc* c_base_doc, xmlDoc* c_doc) noexcept:
     # delete a temporary document
     cdef xmlNode* c_child
@@ -156,9 +147,8 @@ cdef void _destroyFakeDoc(xmlDoc* c_base_doc, xmlDoc* c_doc) noexcept:
         c_last = c_child
         c_child = c_child.next
 
-    # Children of the fake root may have been removed (e.g. whitespace by XSLT's xsl:strip-space),
-    # and children appended to the original element (e.g. by XSLT extension functions) only
-    # changed its own 'last' pointer.
+    # Children of the fake root may have been removed, and children appended to the original
+    # element (e.g. by XPath extension functions) only changed its own 'last' pointer.
     if c_parent.children is not c_root.children:
         c_parent.children = c_root.children
     if c_parent.last is not c_last:
@@ -167,6 +157,161 @@ cdef void _destroyFakeDoc(xmlDoc* c_base_doc, xmlDoc* c_doc) noexcept:
     # prevent recursive removal of children
     c_root.children = c_root.last = NULL
     tree.xmlFreeDoc(c_doc)
+
+
+# Instead of a fake root document, an element can also take the place of the root element
+# of its own document for a while, so that the document seems to consist of the element
+# alone, while all nodes stay where they are.  XSLT uses this for input elements other than
+# the root element, since libxslt looks up its information about the input document through
+# the 'doc' pointers of the nodes, e.g. for key().
+
+cdef struct _RootPosition:
+    xmlDoc* c_doc
+    xmlNode* c_node
+    bint is_entered
+    bint is_lost  # the element left its document while it was not in the root position
+    # Its place in the tree and what it replaces in the document while it is in the root
+    # position, see _enterRootPosition().
+    xmlNode* c_parent
+    xmlNode* c_prev
+    xmlNode* c_next
+    xmlNode* c_doc_children
+    xmlNode* c_doc_last
+    xmlNode* c_dtd_prev
+    xmlNode* c_dtd_next
+    tree.xmlHashTable* c_ids
+    # Copies of the namespace declarations that the element inherits from its ancestors,
+    # which it declares after its own ones while it is in the root position.
+    xmlNs* c_inherited_ns
+    xmlNs* c_own_ns_last
+
+cdef void _initRootPosition(_RootPosition* c_position, xmlDoc* c_doc,
+                            xmlNode* c_node) noexcept nogil:
+    # Prepare 'c_node' for taking the place of the root element of 'c_doc'.
+    # Always call _freeRootPosition() after use!
+    cdef xmlNs* c_ns
+    c_position.c_doc = c_doc
+    c_position.c_node = c_node
+    c_position.is_entered = False
+    c_position.is_lost = False
+    c_position.c_inherited_ns = NULL
+    if c_node.type != tree.XML_ELEMENT_NODE:
+        return
+    # Let _copyParentNamespaces() append the copies, as for the root of a fake root
+    # document, and keep them separately.
+    c_ns = c_node.nsDef
+    if c_ns is not NULL:
+        while c_ns.next is not NULL:
+            c_ns = c_ns.next
+    _copyParentNamespaces(c_node, c_node)
+    if c_ns is NULL:
+        c_position.c_inherited_ns = c_node.nsDef
+        c_node.nsDef = NULL
+    else:
+        c_position.c_inherited_ns = c_ns.next
+        c_ns.next = NULL
+
+cdef int _enterRootPosition(_RootPosition* c_position) noexcept nogil:
+    """Let the element take the place of the root element of its document: it becomes the
+    only child of the document node, its parent and siblings are left aside, and it declares
+    the namespaces that it inherits from them.  The document has no ID table meanwhile, which
+    refers to elements outside of the element, and the internal DTD subset has no siblings
+    (libxslt unlinks it from the children of the document).
+
+    The parent, the siblings and the document keep their links to the element, so the tree
+    keeps all its nodes for the proxy deallocation.  Only code that leaves the tree outside
+    of the element alone can run meanwhile, i.e. no Python code (see _suspendRootPosition()).
+
+    Returns -1 if the element is no longer in its document, which leaves it in its place.
+    """
+    cdef xmlNode* c_node
+    cdef xmlDoc* c_doc
+    cdef xmlNode* c_dtd
+    cdef xmlNs* c_ns
+    if c_position is NULL or c_position.is_entered:
+        return 0
+    c_node = c_position.c_node
+    c_doc = c_position.c_doc
+    if c_node.doc is not c_doc:
+        c_position.is_lost = True
+        return -1
+    c_position.c_parent = c_node.parent
+    c_position.c_prev = c_node.prev
+    c_position.c_next = c_node.next
+    c_position.c_doc_children = c_doc.children
+    c_position.c_doc_last = c_doc.last
+    c_dtd = <xmlNode*> c_doc.intSubset
+    if c_dtd is not NULL:
+        c_position.c_dtd_prev = c_dtd.prev
+        c_position.c_dtd_next = c_dtd.next
+        c_dtd.prev = c_dtd.next = NULL
+    c_position.c_ids = c_doc.ids
+    c_doc.ids = NULL
+    if c_position.c_inherited_ns is not NULL:
+        c_ns = c_node.nsDef
+        if c_ns is NULL:
+            c_node.nsDef = c_position.c_inherited_ns
+        else:
+            while c_ns.next is not NULL:
+                c_ns = c_ns.next
+            c_ns.next = c_position.c_inherited_ns
+        c_position.c_own_ns_last = c_ns
+    c_node.parent = <xmlNode*> c_doc
+    c_node.prev = c_node.next = NULL
+    c_doc.children = c_doc.last = c_node
+    c_position.is_entered = True
+    return 0
+
+cdef void _leaveRootPosition(_RootPosition* c_position) noexcept nogil:
+    # Return the element to its place after _enterRootPosition().
+    cdef xmlNode* c_node
+    cdef xmlDoc* c_doc
+    cdef xmlNode* c_dtd
+    if c_position is NULL or not c_position.is_entered:
+        return
+    c_node = c_position.c_node
+    c_doc = c_position.c_doc
+    if c_position.c_inherited_ns is not NULL:
+        if c_position.c_own_ns_last is NULL:
+            c_node.nsDef = NULL
+        else:
+            c_position.c_own_ns_last.next = NULL
+    c_doc.ids = c_position.c_ids
+    c_dtd = <xmlNode*> c_doc.intSubset
+    if c_dtd is not NULL:
+        c_dtd.prev = c_position.c_dtd_prev
+        c_dtd.next = c_position.c_dtd_next
+    c_doc.children = c_position.c_doc_children
+    c_doc.last = c_position.c_doc_last
+    c_node.parent = c_position.c_parent
+    c_node.prev = c_position.c_prev
+    c_node.next = c_position.c_next
+    c_position.is_entered = False
+
+cdef inline bint _suspendRootPosition(_RootPosition* c_position) noexcept nogil:
+    # Return the element to its place while Python code runs, which may see and change the
+    # tree.  Returns true if it was in the root position, see _resumeRootPosition().
+    if c_position is NULL or not c_position.is_entered:
+        return False
+    _leaveRootPosition(c_position)
+    return True
+
+cdef inline bint _resumeRootPosition(_RootPosition* c_position) noexcept nogil:
+    # Let the element take the root position again after _suspendRootPosition(), from its
+    # current place.  Returns true if it moved the element.
+    if c_position is NULL or c_position.is_entered:
+        return False
+    return _enterRootPosition(c_position) == 0
+
+cdef void _freeRootPosition(_RootPosition* c_position) noexcept nogil:
+    # Return the element to its place and free what _initRootPosition() allocated.
+    if c_position is NULL:
+        return
+    _leaveRootPosition(c_position)
+    if c_position.c_inherited_ns is not NULL:
+        tree.xmlFreeNsList(c_position.c_inherited_ns)
+        c_position.c_inherited_ns = NULL
+
 
 cdef _Element _fakeDocElementFactory(_Document doc, xmlNode* c_element):
     """Special element factory for cases where we need to create a fake

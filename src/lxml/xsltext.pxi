@@ -51,6 +51,7 @@ cdef class XSLTExtension:
         cdef xmlNode* c_parent
         cdef xmlNode* c_node
         cdef xmlNode* c_context_node
+        cdef bint resumed
         assert context._xsltCtxt is not NULL, "XSLT context not initialised"
         c_context_node = _roNodeOf(node)
         #assert c_context_node.doc is context._xsltContext.node.doc, \
@@ -64,8 +65,12 @@ cdef class XSLTExtension:
 
         c_node = context._xsltCtxt.insert
         context._xsltCtxt.insert = c_parent
+        # libxslt needs the input element in the root position again while it runs.
+        resumed = _resumeRootPosition(context._root_position)
         xslt.xsltProcessOneNode(
             context._xsltCtxt, c_context_node, NULL)
+        if resumed:
+            _suspendRootPosition(context._root_position)
         context._xsltCtxt.insert = c_node
 
         if output_parent is not None:
@@ -103,6 +108,7 @@ cdef class XSLTExtension:
         cdef xmlNode* c_parent
         cdef xslt.xsltTransformContext* c_ctxt = context._xsltCtxt
         cdef xmlNode* c_old_output_parent = c_ctxt.insert
+        cdef bint resumed
         assert context._xsltCtxt is not NULL, "XSLT context not initialised"
 
         # output_parent node is used for adding results instead of
@@ -116,8 +122,12 @@ cdef class XSLTExtension:
                 context._xsltCtxt.output, NULL, <unsigned char*>"fake-parent", NULL)
 
         c_ctxt.insert = c_parent
+        # libxslt needs the input element in the root position again while it runs.
+        resumed = _resumeRootPosition(context._root_position)
         xslt.xsltApplyOneTemplate(c_ctxt,
             c_ctxt.node, c_ctxt.inst.children, NULL, NULL)
+        if resumed:
+            _suspendRootPosition(context._root_position)
         c_ctxt.insert = c_old_output_parent
 
         if output_parent is not None:
@@ -174,9 +184,10 @@ cdef void _callExtensionElement(xslt.xsltTransformContext* c_ctxt,
                                 xslt.xsltElemPreComp* dummy) noexcept with gil:
     cdef _XSLTContext context
     cdef XSLTExtension extension
-    cdef xmlNode* c_node
+    cdef xmlNode* c_node = NULL
     cdef _ReadOnlyProxy context_node = None, self_node = None
     cdef object output_parent # not restricted to ro-nodes
+    cdef bint suspended
 
     c_uri = _getNs(c_inst_node)
     if c_uri is NULL:
@@ -187,6 +198,13 @@ cdef void _callExtensionElement(xslt.xsltTransformContext* c_ctxt,
         return
 
     context = <_XSLTContext>c_ctxt.xpathCtxt.userData
+    if c_context_node.type in (tree.XML_DOCUMENT_NODE,
+                               tree.XML_HTML_DOCUMENT_NODE):
+        # the root element of the transformation, also if the input element is in the
+        # root position of its document, which it leaves below
+        c_node = tree.xmlDocGetRootElement(<xmlDoc*>c_context_node)
+    # Python code sees the input element of the transformation in its place in the tree.
+    suspended = _suspendRootPosition(context._root_position)
     try:
         try:
             extension = context._extension_elements.get((c_uri, c_inst_node.name))
@@ -203,7 +221,6 @@ cdef void _callExtensionElement(xslt.xsltTransformContext* c_ctxt,
                     output_parent = _newOpaqueAppendOnlyNodeWrapper(c_ctxt.insert)
                 if c_context_node.type in (tree.XML_DOCUMENT_NODE,
                                            tree.XML_HTML_DOCUMENT_NODE):
-                    c_node = tree.xmlDocGetRootElement(<xmlDoc*>c_context_node)
                     if c_node is not NULL:
                         context_node = _newReadOnlyProxy(self_node, c_node)
                     else:
@@ -247,4 +264,6 @@ cdef void _callExtensionElement(xslt.xsltTransformContext* c_ctxt,
                                 "Error during XSLT extension element evaluation")
         context._exc._store_raised()
     finally:
+        if suspended:
+            _resumeRootPosition(context._root_position)
         return  # swallow any further exceptions

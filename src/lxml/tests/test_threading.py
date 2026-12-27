@@ -276,6 +276,43 @@ class ThreadingTestCase(HelperTestCase):
         self.assertEqual(b'<root class="xyz"/>',
                           tostring(result[0]))
 
+    def test_thread_xslt_subelement_with_readers(self):
+        # While XSLT runs on an element other than the root element, the element takes the
+        # place of the root element of its document.  Other threads still find it and the
+        # root element in their places.
+        XML = self.etree.XML
+        style = self.etree.XSLT(XML(b'''\
+    <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+      <xsl:template match="/s"><n><xsl:value-of select="count(*)"/></n></xsl:template>
+    </xsl:stylesheet>'''), regexp=False)
+        root = XML(b'<!DOCTYPE root><root><b/><s>' + b'<c/>' * 100 + b'</s><a/></root>')
+        tree = root.getroottree()
+        s = root[1]
+        expected = [True, True, 'a', 'b', ['a'], ['b'], 'root', '<!DOCTYPE root>']
+        done = threading.Event()
+
+        def read():
+            while not done.is_set():
+                self.assertEqual(expected, [
+                    s.getroottree().getroot() is root,
+                    s in root,
+                    s.getnext().tag,
+                    s.getprevious().tag,
+                    [el.tag for el in s.itersiblings()],
+                    [el.tag for el in s.itersiblings(preceding=True)],
+                    tree.docinfo.root_name,
+                    tree.docinfo.doctype,
+                ])
+
+        def transform():
+            try:
+                for _ in range(100):
+                    self.assertEqual('100', style(s).getroot().text)
+            finally:
+                done.set()
+
+        self._run_threads(3, read, main_func=transform)
+
     def test_thread_xslt_strip_space(self):
         # libxslt removes the whitespace that xsl:strip-space strips from the input documents
         # while other threads read them.  (No extension or regexp functions: those already

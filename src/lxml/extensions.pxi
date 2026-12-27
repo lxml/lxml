@@ -56,6 +56,9 @@ cdef class _BaseContext:
     cdef _ErrorLog _error_log
     cdef _XPathExtensionFlags _flags
     cdef bint has_user_extensions
+    # The input element of an XSLT transformation while it is in the root position of its
+    # document, see XSLT.__call__().
+    cdef _RootPosition* _root_position
 
     def __init__(self, namespaces, extensions, error_log, enable_regexp,
                  build_smart_strings):
@@ -892,6 +895,8 @@ cdef void _extension_function_call(_BaseContext context, function,
     cdef xpath.xmlXPathObject* obj
     cdef list args
     cdef int i
+    # Python code sees the input element of an XSLT transformation in its place in the tree.
+    cdef bint suspended = _suspendRootPosition(context._root_position)
     doc = context._doc
     try:
         args = []
@@ -914,6 +919,8 @@ cdef void _extension_function_call(_BaseContext context, function,
         xpath.xmlXPathErr(ctxt, xpath.XPATH_EXPR_ERROR)
         context._exc._store_raised()
     finally:
+        if suspended:
+            _resumeRootPosition(context._root_position)
         return  # swallow any further exceptions
 
 

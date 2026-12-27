@@ -68,6 +68,15 @@ Bugs fixed
   the element during the transformation.
   Patch by Pierre-Yves Le Borgne.
 
+* LP#2178283: XSLT ``key()`` failed with "Could not get the document info of a context doc"
+  when the stylesheet ran on an element other than the root element.  In templates for its
+  descendants, ``/`` was the whole document, and ``unparsed-entity-uri()`` did not find the
+  entities of the DTD of the document.  Such an element now takes the place of the root element
+  of its document while libxslt runs, instead of a copy of it in a temporary document.
+  Extension functions, extension elements and resolvers see it in its place in the document
+  while they run.
+  Patch by Pierre-Yves Le Borgne.
+
 * LP#2175569: Tag and attribute names that an XSLT transformation with parameters created
   at runtime could point to freed memory in the result tree since lxml 7.0a1.
   Patch by Pierre-Yves Le Borgne.
