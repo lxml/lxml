@@ -10,6 +10,7 @@ on:
       - '.github/workflows/cache_libs.yml'
       - '.github/workflows/compiled_python.yml'
   pull_request:
+    types: [ opened, synchronize, reopened, ready_for_review ]
     paths:
       - '**'
       - '!.github/**'
@@ -68,6 +69,8 @@ jobs:
 
   cache_libs:
     needs: [ smoke ]
+    # Draft pull requests run only the smoke job.  The other jobs depend on this one or skip themselves.
+    if: ${{ !github.event.pull_request.draft }}
     uses: ./.github/workflows/cache_libs.yml
     secrets: inherit
 
@@ -335,6 +338,7 @@ jobs:
 
   website:
     needs: [ smoke ]
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo
