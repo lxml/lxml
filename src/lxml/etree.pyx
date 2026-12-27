@@ -625,19 +625,17 @@ cdef public class _Document [ type LxmlDocumentType, object LxmlDocument ]:
         return _elementFactory(self, c_node)
 
     @cython.final
-    cdef bint hasdoctype(self) noexcept:
-        # DOCTYPE gets parsed into internal subset (xmlDTD*)
-        return self._c_doc is not NULL and self._c_doc.intSubset is not NULL
-
-    @cython.final
     cdef tuple getdoctype(self):
-        # get doctype info: root tag, public/system ID (or None if not known)
+        # get doctype info: root tag, public/system ID (or None if not known),
+        # and whether the document has a DOCTYPE (which gets parsed into the internal subset)
         cdef tree.xmlDtd* c_dtd
         cdef xmlNode* c_root_node
         public_id = None
         sys_url   = None
-        with cython.critical_section(self._lock):
+        self.lock_read()
+        try:
             c_dtd = self._c_doc.intSubset
+            has_doctype = c_dtd is not NULL
             if c_dtd is not NULL:
                 if c_dtd.ExternalID is not NULL:
                     public_id = funicode(c_dtd.ExternalID)
@@ -654,7 +652,9 @@ cdef public class _Document [ type LxmlDocumentType, object LxmlDocument ]:
                 root_name = None
             else:
                 root_name = funicode(c_root_node.name)
-        return root_name, public_id, sys_url
+        finally:
+            self.unlock_read()
+        return root_name, public_id, sys_url, has_doctype
 
     @cython.final
     cdef tuple getxmlinfo(self):
@@ -787,14 +787,14 @@ cdef class DocInfo:
     def __cinit__(self, tree):
         "Create a DocInfo object for an ElementTree object or root Element."
         self._doc = _documentOrRaise(tree)
-        root_name, public_id, system_url = self._doc.getdoctype()
+        root_name, public_id, system_url, _ = self._doc.getdoctype()
         if not root_name and (public_id or system_url):
             raise ValueError, "Could not find root node"
 
     @property
     def root_name(self):
         """Returns the name of the root node as defined by the DOCTYPE."""
-        root_name, public_id, system_url = self._doc.getdoctype()
+        root_name, public_id, system_url, _ = self._doc.getdoctype()
         return root_name
 
     @cython.final
@@ -815,13 +815,17 @@ cdef class DocInfo:
         """Removes DOCTYPE and internal subset from the document."""
         cdef xmlDoc* c_doc
         cdef tree.xmlNode* c_dtd
-        with cython.critical_section(self._doc._lock):
-            c_doc = self._doc._c_doc
+        doc = self._doc
+        doc.lock_write()
+        try:
+            c_doc = doc._c_doc
             c_dtd = <xmlNode*>c_doc.intSubset
             if c_dtd is NULL:
                 return
             tree.xmlUnlinkNode(c_dtd)
             tree.xmlFreeNode(c_dtd)
+        finally:
+            doc.unlock_write()
 
     property public_id:
         """Public ID of the DOCTYPE.
@@ -830,7 +834,7 @@ cdef class DocInfo:
         exist, setting this variable (even to None) will create one.
         """
         def __get__(self):
-            root_name, public_id, system_url = self._doc.getdoctype()
+            root_name, public_id, system_url, _ = self._doc.getdoctype()
             return public_id
 
         def __set__(self, value):
@@ -844,7 +848,9 @@ cdef class DocInfo:
                 if not c_value:
                     raise MemoryError()
 
-            with cython.critical_section(self._doc._lock):
+            doc = self._doc
+            doc.lock_write()
+            try:
                 c_dtd = self._get_c_dtd()
                 if not c_dtd:
                     tree.xmlFree(c_value)
@@ -853,6 +859,8 @@ cdef class DocInfo:
                 c_dtd.ExternalID = c_value
                 if old_id:
                     tree.xmlFree(<void*> old_id)
+            finally:
+                doc.unlock_write()
 
     property system_url:
         """System ID of the DOCTYPE.
@@ -861,7 +869,7 @@ cdef class DocInfo:
         exist, setting this variable (even to None) will create one.
         """
         def __get__(self):
-            root_name, public_id, system_url = self._doc.getdoctype()
+            root_name, public_id, system_url, _ = self._doc.getdoctype()
             return system_url
 
         def __set__(self, value):
@@ -877,7 +885,9 @@ cdef class DocInfo:
                 if not c_value:
                     raise MemoryError()
 
-            with cython.critical_section(self._doc._lock):
+            doc = self._doc
+            doc.lock_write()
+            try:
                 c_dtd = self._get_c_dtd()
                 if not c_dtd:
                     tree.xmlFree(c_value)
@@ -886,6 +896,8 @@ cdef class DocInfo:
                 c_dtd.SystemID = c_value
                 if old_id:
                     tree.xmlFree(<void*> old_id)
+            finally:
+                doc.unlock_write()
 
     @property
     def xml_version(self):
@@ -922,16 +934,18 @@ cdef class DocInfo:
         def __set__(self, url):
             url = _encodeFilename(url)
             c_new_url = tree.xmlStrdup(_xcstr(url)) if url is not None else NULL
-            with cython.critical_section(self._doc._lock):
-                c_oldurl = self._doc._c_doc.URL
-                self._doc._c_doc.URL = c_new_url
+            doc = self._doc
+            doc.lock_write()
+            c_oldurl = doc._c_doc.URL
+            doc._c_doc.URL = c_new_url
+            doc.unlock_write()
             if c_oldurl is not NULL:
                 tree.xmlFree(<void*>c_oldurl)
 
     @property
     def doctype(self):
         """Returns a DOCTYPE declaration string for the document."""
-        root_name, public_id, system_url = self._doc.getdoctype()
+        root_name, public_id, system_url, has_doctype = self._doc.getdoctype()
         if system_url:
             # If '"' in system_url, we must escape it with single
             # quotes, otherwise escape with double quotes. If url
@@ -948,7 +962,7 @@ cdef class DocInfo:
                 return f'<!DOCTYPE {root_name} PUBLIC "{public_id}">'
         elif system_url:
             return f'<!DOCTYPE {root_name} SYSTEM {quoted_system_url}>'
-        elif self._doc.hasdoctype():
+        elif has_doctype:
             return f'<!DOCTYPE {root_name}>'
         else:
             return ''
@@ -956,22 +970,33 @@ cdef class DocInfo:
     @property
     def internalDTD(self):
         """Returns a DTD validator based on the internal subset of the document."""
-        with cython.critical_section(self._doc._lock):
-            dtd = _dtdFactory(self._doc._c_doc.intSubset)
+        doc = self._doc
+        doc.lock_read()
+        try:
+            dtd = _dtdFactory(doc._c_doc.intSubset)
+        finally:
+            doc.unlock_read()
         return dtd
 
     @property
     def externalDTD(self):
         """Returns a DTD validator based on the external subset of the document."""
-        with cython.critical_section(self._doc._lock):
-            dtd = _dtdFactory(self._doc._c_doc.extSubset)
+        doc = self._doc
+        doc.lock_read()
+        try:
+            dtd = _dtdFactory(doc._c_doc.extSubset)
+        finally:
+            doc.unlock_read()
         return dtd
 
 
 cdef _get_docURL(doc: _Document):
-    with cython.critical_section(doc._lock):
+    doc.lock_read()
+    try:
         c_url = doc._c_doc.URL
         return _decodeFilename(c_url) if c_url is not NULL else None
+    finally:
+        doc.unlock_read()
 
 
 cdef extern from *:
