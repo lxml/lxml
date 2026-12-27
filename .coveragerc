@@ -1,3 +1,5 @@
 [run]
 plugins = Cython.Coverage
 source = src
+# Only the C tracer supports plugins.  Python 3.14+ would use sys.monitoring by default.
+core = ctrace
