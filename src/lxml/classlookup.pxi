@@ -569,19 +569,7 @@ cdef object _python_class_lookup(state, _Document doc, tree.xmlNode* c_node):
 ################################################################################
 # Global setup
 
-cdef extern from *:
-    """
-    #ifdef Py_GIL_DISABLED
-        #define __lxml_load_int_relaxed(ptr)  _Py_atomic_load_int_relaxed(ptr)
-        #define __lxml_store_int_relaxed(ptr, value)  _Py_atomic_store_int_relaxed((ptr), (value))
-    #else
-        /* The GIL serialises the accesses. */
-        #define __lxml_load_int_relaxed(ptr)  (*(ptr))
-        #define __lxml_store_int_relaxed(ptr, value)  ((void) (*(ptr) = (value)))
-    #endif
-    """
-    int load_int_relaxed "__lxml_load_int_relaxed" (int* ptr) noexcept nogil
-    void store_int_relaxed "__lxml_store_int_relaxed" (int* ptr, int value) noexcept nogil
+from lxml.includes.atomics cimport load_int_relaxed, store_int_relaxed
 
 cdef _element_class_lookup_function LOOKUP_ELEMENT_CLASS
 cdef object ELEMENT_CLASS_LOOKUP_STATE
