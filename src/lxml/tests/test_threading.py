@@ -287,7 +287,10 @@ class ThreadingTestCase(HelperTestCase):
     </xsl:stylesheet>'''), regexp=False)
         root = XML(b'<!DOCTYPE root><root><b/><s>' + b'<c/>' * 100 + b'</s><a/></root>')
         tree = root.getroottree()
-        s = root[1]
+        # Keep the proxies of the siblings alive: the readers get them in each round, and this
+        # test is about the tree, not about creating and freeing the proxies of the same nodes
+        # in several threads.
+        b, s, a = root
         expected = [True, True, 'a', 'b', ['a'], ['b'], 'root', '<!DOCTYPE root>']
         done = threading.Event()
 
