@@ -97,6 +97,41 @@ cdef class _XPathContext(_BaseContext):
         xpath.xmlXPathRegisterVariable(
             self._xpathCtxt, _xcstr(name_utf), _wrapXPathObject(value, None, None))
 
+    cdef int lock_documents(self, bint write, dict variables) except -1:
+        """Lock the context document for writing or reading, together with the documents
+        of the elements in the variables, whose trees libxml2 uses without the GIL.
+        _unlock_documents() releases them.
+        """
+        if not variables:
+            return self._lock_documents(write, None)
+        cdef RWLock context_lock = self._doc._lock
+        cdef list other_locks = None
+        for value in variables.values():
+            if isinstance(value, _Element):
+                other_locks = _addOtherLock(other_locks, <_Element>value, context_lock)
+            elif not _isString(value) and python.PySequence_Check(value):
+                for item in value:
+                    if isinstance(item, _Element):
+                        other_locks = _addOtherLock(other_locks, <_Element>item, context_lock)
+        return self._lock_documents(write, other_locks)
+
+
+cdef list _addOtherLock(list locks, _Element element, RWLock own_lock):
+    """Add the lock of the element's document to the list 'locks' (or None) unless it is
+    'own_lock' or in there already, and return the list.
+    """
+    cdef RWLock lock
+    if element._doc is None:
+        return locks
+    lock = element._doc._lock
+    if lock is own_lock:
+        return locks
+    if locks is None:
+        return [lock]
+    if lock not in locks:
+        locks.append(lock)
+    return locks
+
 
 cdef void _registerExsltFunctionsForNamespaces(
         void* _c_href, void* _ctxt, const_xmlChar* c_prefix) noexcept:
@@ -280,10 +315,7 @@ cdef class XPathElementEvaluator(_XPathEvaluatorBase):
             # Must do this after context.register_context() !
             use_write_lock = self._context.has_user_extensions
 
-            if use_write_lock:
-                doc.lock_write()
-            else:
-                doc.lock_read()
+            self._context.lock_documents(use_write_lock, _variables)
 
             try:
                 c_path = _xcstr(path)
@@ -292,10 +324,7 @@ cdef class XPathElementEvaluator(_XPathEvaluatorBase):
                         c_path, self._xpathCtxt)
                 result = self._handle_result(xpathObj, doc)
             finally:
-                if use_write_lock:
-                    doc.unlock_write()
-                else:
-                    doc.unlock_read()
+                self._context._unlock_documents()
         finally:
             self._context.unregister_context()
             self._unlock()
@@ -344,10 +373,7 @@ cdef class XPathDocumentEvaluator(XPathElementEvaluator):
             # Must do this after context.register_context() !
             use_write_lock = self._context.has_user_extensions
 
-            if use_write_lock:
-                doc.lock_write()
-            else:
-                doc.lock_fakedoc()
+            self._context.lock_documents(use_write_lock, _variables)
 
             try:
                 c_doc = _fakeRootDoc(doc, self._element._c_node)
@@ -364,10 +390,7 @@ cdef class XPathDocumentEvaluator(XPathElementEvaluator):
                     _destroyFakeDoc(doc._c_doc, c_doc)
 
             finally:
-                if use_write_lock:
-                    doc.unlock_write()
-                else:
-                    doc.unlock_fakedoc()
+                self._context._unlock_documents()
 
                 self._context.unregister_context()
         finally:
@@ -454,10 +477,7 @@ cdef class XPath(_XPathEvaluatorBase):
             # Must do this after context.register_context() !
             use_write_lock = self._context.has_user_extensions
 
-            if use_write_lock:
-                doc.lock_write()
-            else:
-                doc.lock_read()
+            self._context.lock_documents(use_write_lock, _variables)
 
             try:
                 with nogil:
@@ -465,10 +485,7 @@ cdef class XPath(_XPathEvaluatorBase):
                         self._xpath, self._xpathCtxt)
                 result = self._handle_result(xpathObj, doc)
             finally:
-                if use_write_lock:
-                    doc.unlock_write()
-                else:
-                    doc.unlock_read()
+                self._context._unlock_documents()
 
         finally:
             self._context.unregister_context()

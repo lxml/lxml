@@ -56,6 +56,10 @@ cdef class _BaseContext:
     cdef _ErrorLog _error_log
     cdef _XPathExtensionFlags _flags
     cdef bint has_user_extensions
+    # The locks of documents other than '_doc' whose trees the current evaluation uses (those of
+    # the documents of element variables), which it holds like the lock of '_doc' until it ends.
+    cdef list _other_locks
+    cdef bint _locked_for_writing
 
     def __init__(self, namespaces, extensions, error_log, enable_regexp,
                  build_smart_strings):
@@ -171,6 +175,71 @@ cdef class _BaseContext:
         if self._xpathCtxt is not NULL:
             self._xpathCtxt.userData = NULL
             self._xpathCtxt = NULL
+
+    # locking the documents that an evaluation uses
+
+    @cython.final
+    cdef int _lock_documents(self, bint write, list other_locks) except -1:
+        """Lock the context document for writing or reading, together with 'other_locks'
+        (the locks of other documents, or None), in the order of RWLock.lock_write_with(),
+        which avoids deadlocks with threads that lock some of the same documents.
+        _unlock_documents() releases them.
+        """
+        cdef RWLock lock, first
+        self._locked_for_writing = write
+        if other_locks is None:
+            if write:
+                self._doc.lock_write()
+            else:
+                self._doc.lock_read()
+            return 0
+        self._other_locks = other_locks
+        lock = self._doc._lock
+        if len(other_locks) == 1:
+            # The usual case, as in RWLock.lock_write_with(): the lock at the higher address first.
+            first = <RWLock>other_locks[0]
+            if <void*>first < <void*>lock:
+                first, lock = lock, first
+            if write:
+                first.lock_write()
+                lock.lock_write()
+            else:
+                first.lock_read()
+                lock.lock_read()
+            return 0
+        for lock in sorted(other_locks + [lock], key=lambda lock: <size_t><void*>lock, reverse=True):
+            if write:
+                lock.lock_write()
+            else:
+                lock.lock_read()
+        return 0
+
+    @cython.final
+    cdef int _unlock_other_documents(self) except -1:
+        """Release the locks of the other documents that the evaluation used."""
+        cdef RWLock lock
+        if self._other_locks is not None:
+            for lock in self._other_locks:
+                if self._locked_for_writing:
+                    lock.unlock_write()
+                else:
+                    lock.unlock_read()
+            self._other_locks = None
+        self._locked_for_writing = False
+        return 0
+
+    @cython.final
+    cdef int _unlock_documents(self) except -1:
+        """Release the locks taken by _lock_documents()."""
+        cdef bint write = self._locked_for_writing
+        if self._other_locks is not None:
+            self._unlock_other_documents()
+        self._locked_for_writing = False
+        if write:
+            self._doc.unlock_write()
+        else:
+            self._doc.unlock_read()
+        return 0
 
     # namespaces (internal UTF-8 methods with leading '_')
 

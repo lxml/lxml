@@ -143,6 +143,11 @@ Bugs fixed
   garbled with the GIL.
   Patch by Pierre-Yves Le Borgne.
 
+* XPath did not lock the documents of element variables, unless they shared the lock of the
+  context document (i.e. came from the same parser).  Other threads that changed them meanwhile
+  could make the evaluation see inconsistent trees or crash, also with the GIL.
+  Patch by Pierre-Yves Le Borgne.
+
 * A few out-of-memory cases now raise ``MemoryError`` with libxml2 2.13+.
 
 * GH#545: ``lxml.html.fill_form()`` now selects the matching ``<option>`` of a single-valued ``<select>``
