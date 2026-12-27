@@ -342,6 +342,53 @@ class ThreadingTestCase(HelperTestCase):
 
         self._run_threads(4, read, main_func=transform)
 
+    def test_thread_xslt_extension_appends_document_that_other_thread_changes(self):
+        # XSLT extension elements can append copies of elements of other documents to
+        # the output.  libxml2 copies them without the GIL, so threads that change those
+        # documents must wait for the copy.
+        XML, SubElement = self.etree.XML, self.etree.SubElement
+        other = XML('<b>' + '<x><y/></x>' * 50 + '</b>', self.etree.XMLParser())
+
+        class AppendOther(self.etree.XSLTExtension):
+            def execute(self, context, self_node, input_node, output_parent):
+                output_parent.append(other)
+
+        def stylesheet(template):
+            return self.etree.XSLT(XML(b'''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:t="testns" extension-element-prefixes="t">
+  <xsl:template match="/">%s</xsl:template>
+</xsl:stylesheet>''' % template), extensions={('testns', 'append-other'): AppendOther()})
+
+        # The output parent is an element, or the result document.
+        transforms = [(stylesheet(b'<out><t:append-other/></out>'), lambda out: out[0]),
+                      (stylesheet(b'<t:append-other/>'), lambda out: out)]
+        transforming = [3]
+        lock = threading.Lock()
+        done = threading.Event()
+
+        def transform():
+            try:
+                for i in range(60):
+                    style, copied = transforms[i % 2]
+                    copy = copied(style(XML('<a/>')).getroot())
+                    self.assertEqual(['x'] * 50, [x.tag for x in copy])
+                    self.assertEqual(50, len(copy.findall('x/y')))
+            finally:
+                with lock:
+                    transforming[0] -= 1
+                    if not transforming[0]:
+                        done.set()
+
+        def change():
+            while not done.is_set():
+                new = self.etree.Element('new')
+                for _ in range(50):
+                    SubElement(SubElement(new, 'x'), 'y')
+                other[:] = list(new)  # one change under the lock, which frees the old children
+
+        self._run_threads(transforming[0], transform, main_func=change)
+
     def test_thread_xslt_extension_with_waiting_writer(self):
         # Another thread starts to wait for the lock of the input's parser while an extension
         # function runs.  Its wait must let the extension function return, also where lxml

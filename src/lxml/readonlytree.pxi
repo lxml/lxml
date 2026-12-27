@@ -512,7 +512,7 @@ cdef class _OpaqueDocumentWrapper(_OpaqueNodeWrapper):
                 raise ValueError, "cannot append, document already has a root element"
         elif c_node.type not in (tree.XML_PI_NODE, tree.XML_COMMENT_NODE):
             raise TypeError, f"unsupported element type for top-level node: {c_node.type}"
-        c_node = _copyNodeToDoc(c_node, <tree.xmlDoc*>self._c_node)
+        c_node = _copyNodeOfToDoc(other_element, c_node, <tree.xmlDoc*>self._c_node)
         c_next = c_node.next
         tree.xmlAddChild(self._c_node, c_node)
         _moveTail(c_next, c_node)
@@ -609,7 +609,7 @@ cdef class _AppendOnlyElementProxy(_ReadOnlyElementProxy):
         cdef xmlNode* c_node
         self._assertNode()
         c_node = _roNodeOf(other_element)
-        c_node = _copyNodeToDoc(c_node, self._c_node.doc)
+        c_node = _copyNodeOfToDoc(other_element, c_node, self._c_node.doc)
         c_next = c_node.next
         tree.xmlAddChild(self._c_node, c_node)
         _moveTail(c_next, c_node)
@@ -651,6 +651,21 @@ cdef _ReadOnlyProxy _newAppendOnlyProxy(
     el._c_node = c_node
     _initReadOnlyProxy(el, source_proxy)
     return el
+
+cdef xmlNode* _copyNodeOfToDoc(element, xmlNode* c_node, xmlDoc* c_doc) except NULL:
+    """Copy 'c_node', the node of 'element', into 'c_doc' with _copyNodeToDoc(), holding
+    the read lock of its document if 'element' is an _Element.  (Read-only proxies belong
+    to documents that the XSLT transformation holds.)
+    """
+    cdef _Document doc = None
+    if isinstance(element, _Element):
+        doc = (<_Element>element)._doc
+        doc.lock_read()
+    try:
+        return _copyNodeToDoc(c_node, c_doc)
+    finally:
+        if doc is not None:
+            doc.unlock_read()
 
 cdef xmlNode* _roNodeOf(element) except NULL:
     cdef xmlNode* c_node
