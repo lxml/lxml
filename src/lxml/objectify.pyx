@@ -120,6 +120,10 @@ cdef object XML_SCHEMA_INSTANCE_TYPE_ATTR = "{%s}type" % XML_SCHEMA_INSTANCE_NS
 ################################################################################
 # Element class for the main API
 
+cdef inline int _assertValidNode(_Element element) except -1:
+    assert element._c_node is not NULL, "invalid Element proxy at %s" % id(element)
+
+
 cdef class ObjectifiedElement(ElementBase):
     """Main XML Element class.
 
@@ -165,6 +169,7 @@ cdef class ObjectifiedElement(ElementBase):
         cdef _Element child
         cdef dict children
 
+        _assertValidNode(self)
         doc = self._doc
         cetree.lock_read(doc)
         try:
@@ -185,6 +190,7 @@ cdef class ObjectifiedElement(ElementBase):
     def __len__(self):
         """Count self and siblings with the same tag.
         """
+        _assertValidNode(self)
         return _countSiblings(self._c_node)
 
     def countchildren(self):
@@ -198,6 +204,7 @@ cdef class ObjectifiedElement(ElementBase):
         cdef tree.xmlNode* c_node
         count = 0
 
+        _assertValidNode(self)
         doc = self._doc
         cetree.lock_read(doc)
         try:
@@ -219,6 +226,7 @@ cdef class ObjectifiedElement(ElementBase):
         cdef tree.xmlNode* c_node
         result = []
 
+        _assertValidNode(self)
         doc = self._doc
         cetree.lock_read(doc)
         try:
@@ -236,6 +244,7 @@ cdef class ObjectifiedElement(ElementBase):
         """Return the (first) child with the given tag name.  If no namespace
         is provided, the child will be looked up in the same one as self.
         """
+        _assertValidNode(self)
         doc = self._doc
         cetree.lock_read(doc)
         try:
@@ -249,6 +258,7 @@ cdef class ObjectifiedElement(ElementBase):
         self.
         """
         cdef _Element element
+        _assertValidNode(self)
         # properties are looked up /after/ __setattr__, so we must emulate them
         if tag == 'text' or tag == 'pyval':
             # read-only !
@@ -291,6 +301,7 @@ cdef class ObjectifiedElement(ElementBase):
 
         As opposed to append(), it sets a data value, not an element.
         """
+        _assertValidNode(self)
         doc = self._doc
         cetree.lock_write(doc)
         try:
@@ -315,6 +326,7 @@ cdef class ObjectifiedElement(ElementBase):
         cdef tree.xmlNode* c_node
         cdef Py_ssize_t c_index
 
+        _assertValidNode(self)
         doc = self._doc
         if python._isString(key):
             cetree.lock_read(doc)
@@ -363,6 +375,7 @@ cdef class ObjectifiedElement(ElementBase):
         cdef _Element element
         cdef tree.xmlNode* c_node
 
+        _assertValidNode(self)
         if python._isString(key):
             doc = self._doc
             cetree.lock_write(doc)
@@ -424,6 +437,7 @@ cdef class ObjectifiedElement(ElementBase):
         """
         if prefix is not None and not isinstance(prefix, str):
             prefix = '.'.join(prefix)
+        _assertValidNode(self)
         doc = self._doc
         cetree.lock_read(doc)
         try:
@@ -485,6 +499,7 @@ cdef tree.xmlNode* _findFollowingSibling(tree.xmlNode* c_node,
 cdef object _lookupChild(_Element parent, tag):
     cdef tree.xmlNode* c_result
     cdef tree.xmlNode* c_node
+    _assertValidNode(parent)
     c_node = parent._c_node
     ns, tag = cetree.getNsTagWithEmptyNs(tag)
     c_tag_len = len(<bytes> tag)
@@ -676,6 +691,7 @@ cdef class ObjectifiedDataElement(ObjectifiedElement):
         """For use in subclasses only. Don't use unless you know what you are
         doing.
         """
+        _assertValidNode(self)
         doc = self._doc
         cetree.lock_write(doc)
         try:
@@ -1110,6 +1126,7 @@ cdef _checkFloat(s):
 
 
 cdef str _lockedTextOf(_Element element):
+    _assertValidNode(element)
     doc = element._doc
     cetree.lock_read(doc)
     try:
@@ -1627,6 +1644,7 @@ def dump(_Element element not None):
 
     Return a recursively generated string representation of an element.
     """
+    _assertValidNode(element)
     doc = element._doc
     cetree.lock_read(doc)
     try:

@@ -1571,6 +1571,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
     def prefix(self):
         """Namespace prefix or None.
         """
+        _assertValidNode(self)
         doc = self._doc
         doc.lock_read()
         try:
@@ -2196,6 +2197,7 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
 
         Creates a new element associated with the same document.
         """
+        _assertValidNode(self)
         _assertValidDoc(self._doc)
         doc = self._doc
         doc.lock_read()
@@ -3840,6 +3842,7 @@ def SubElement(_Element _parent not None, _tag,
     Subelement factory.  This function creates an element instance, and
     appends it to an existing element.
     """
+    _assertValidNode(_parent)
     doc = _parent._doc
     doc.lock_write()
     try:

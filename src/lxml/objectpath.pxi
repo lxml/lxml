@@ -57,6 +57,7 @@ cdef class ObjectPath:
         else:
             default = _NO_DEFAULT
 
+        _assertValidNode(root)
         doc = root._doc
         cetree.lock_read(doc)
         try:
@@ -66,6 +67,7 @@ cdef class ObjectPath:
 
     def hasattr(self, _Element root not None):
         "hasattr(self, root)"
+        _assertValidNode(root)
         doc = root._doc
         cetree.lock_read(doc)
         try:
@@ -84,6 +86,7 @@ cdef class ObjectPath:
 
         If any of the children on the path does not exist, it is created.
         """
+        _assertValidNode(root)
         doc = root._doc
         cetree.lock_write(doc)
         try:
@@ -98,6 +101,7 @@ cdef class ObjectPath:
 
         If any of the children on the path does not exist, it is created.
         """
+        _assertValidNode(root)
         doc = root._doc
         cetree.lock_write(doc)
         try:
