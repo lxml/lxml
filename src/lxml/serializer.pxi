@@ -233,10 +233,9 @@ cdef int _closeOutputBuffer(tree.xmlOutputBuffer* c_buffer) noexcept nogil:
     """
     cdef int error_result = c_buffer.error
     cdef int result = tree.xmlOutputBufferClose(c_buffer)
-    if error_result == xmlerror.XML_ERR_OK:
+    if result < 0 and error_result == xmlerror.XML_ERR_OK:
         if _LIBXML_VERSION_INT >= 21300:
-            if result < 0:
-                error_result = -result
+            error_result = -result
         elif result == -1:
             error_result = -1
     return error_result
