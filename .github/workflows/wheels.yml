@@ -45,6 +45,12 @@ jobs:
   cache_libs:
     uses: ./.github/workflows/cache_libs.yml
 
+  # A call of its own that no job "needs", so that no job waits for a macOS runner.
+  cache_libs_macos:
+    uses: ./.github/workflows/cache_libs.yml
+    with:
+      targets: '[{"os": "macos-latest"}]'
+
   sdist:
     runs-on: ubuntu-24.04
 
