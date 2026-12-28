@@ -910,6 +910,40 @@ class ThreadingTestCase(HelperTestCase):
         self.assertEqual('resolved', root[0].tag)
         self.assertEqual('value', doc.get('new-attribute'))
 
+    def test_parse_waits_for_parse_that_releases_names_dict(self):
+        # A parse that waits for a parse with the same parser in another thread must not
+        # own the names dict meanwhile: the other parse releases the dict while its
+        # file-like object runs, and must be able to own it again.
+        parser = self.etree.XMLParser()
+        chunks = [b'<parsed>'] + [b'<a/>'] * 2000 + [b'</parsed>']
+        started = threading.Event()
+        threads = []
+        results = {}
+
+        def parse_other():
+            started.set()
+            results['other'] = self.etree.fromstring('<other/>', parser).tag
+
+        class Source:
+            def read(self, size):
+                if not threads:
+                    thread = threading.Thread(target=parse_other, daemon=True)
+                    threads.append(thread)
+                    thread.start()
+                    started.wait()
+                return chunks.pop(0) if chunks else b''
+
+        def parse():
+            results['parsed'] = len(self.etree.parse(Source(), parser).getroot())
+
+        thread = threading.Thread(target=parse, daemon=True)
+        thread.start()
+        thread.join(60)  # time out after x seconds
+        self.assertFalse(thread.is_alive(), "deadlocked")
+        threads[0].join(60)
+        self.assertFalse(threads[0].is_alive(), "deadlocked")
+        self.assertEqual({'parsed': 2000, 'other': 'other'}, results)
+
     def test_file_like_waits_for_names_dict_user(self):
         # File-like objects can wait for threads that use the names dict.
         parser = self.etree.XMLParser()
