@@ -4,6 +4,15 @@ on:
   workflow_call:
     # NOTE: Windows library versions are defined in vcpkg.json
     inputs:
+      targets:
+        description: JSON list of the runners ("os", plus "windows-arch" on x86 Windows) to cache the libraries for
+        default: >-
+          [{"os": "ubuntu-24.04"},
+           {"os": "windows-11-arm"},
+           {"os": "windows-2022", "windows-arch": "win32"},
+           {"os": "windows-2022", "windows-arch": "win64"}]
+        required: false
+        type: string
       ZLIB_VERSION:
         default: "1.4"
         required: false
@@ -37,16 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # No macOS job: the macOS jobs fill their libs cache themselves, so that no other job
-        # waits for a macOS runner, or is skipped when the macOS job gets none.
-        os:
-          - "ubuntu-24.04"
-          - "windows-11-arm"
-        include:
-          - os: "windows-2022"
-            windows-arch: "win32"
-          - os: "windows-2022"
-            windows-arch: "win64"
+        include: ${{ fromJSON(inputs.targets) }}
 
     runs-on: ${{ matrix.os }}
 

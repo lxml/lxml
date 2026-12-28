@@ -45,6 +45,12 @@ jobs:
   cache_libs:
     uses: ./.github/workflows/cache_libs.yml
 
+  # A call of its own that no job "needs", so that no job waits for a macOS runner.
+  cache_libs_macos:
+    uses: ./.github/workflows/cache_libs.yml
+    with:
+      targets: '[{"os": "macos-latest"}]'
+
   sdist:
     runs-on: ubuntu-24.04
 
@@ -144,18 +150,6 @@ jobs:
 
       - name: Cache [libs]
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: runner.os != 'macOS'
-        with:
-          path: |
-            libs/*.xz
-            libs/*.gz
-            libs/*.zip
-          key: libs-${{ runner.os }}-${{ contains(matrix.only, 'win32') && 'i686' || '' }}-${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}-${{ env.LIBICONV_VERSION }}-${{ env.ZLIB_VERSION }}
-
-      - name: Cache [libs] (macOS)
-        # cache_libs has no macOS job: the macOS builds save the libraries that they download.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: runner.os == 'macOS'
         with:
           path: |
             libs/*.xz
