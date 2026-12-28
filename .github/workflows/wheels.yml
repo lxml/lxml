@@ -229,7 +229,7 @@ jobs:
           compression-level: 0
 
   build_abi3_wheels:
-    name: (disabled) Build abi3 wheels on ${{ matrix.os }}
+    name: (disabled) Build abi3 wheels
     needs: [ cache_libs ]
     runs-on: ${{ matrix.os }}
 
