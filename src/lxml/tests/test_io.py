@@ -116,6 +116,16 @@ class _IOTestCaseBase(HelperTestCase):
                 )
                 raise
 
+    def test_write_filename_special_percent_and_others(self):
+        # libxml2 only unescapes paths that are otherwise valid URLs.
+        for name in ['p %20p.xml', 'p %p.xml', 'p[%20].xml', 'p#%20p.xml']:
+            with tempfile.TemporaryDirectory() as directory:
+                filename = os.path.join(directory, name)
+                self.tree.write(filename)
+                self.assertEqual([name], os.listdir(directory))
+                self.assertEqual(read_file(filename, 'rb').replace(b'\n', b''),
+                                 self.root_str)
+
     def test_write_filename_special_plus(self):
         # '+' is used as an escaped space character in URLs.
         with tmpfile(prefix="p+", suffix=".xml") as filename:

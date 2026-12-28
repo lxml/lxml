@@ -6082,6 +6082,15 @@ class ETreeC14NTestCase(HelperTestCase):
         self.assertEqual(b'<a><b></b></a>',
                         data)
 
+    def test_c14n_file_special_percent(self):
+        tree = self.parse(b'<a><b/></a>')
+        for name in ['p%20p.xml', 'p %20p.xml', 'p%p.xml']:
+            with tempfile.TemporaryDirectory() as directory:
+                filename = os.path.join(directory, name)
+                tree.write_c14n(filename)
+                self.assertEqual([name], os.listdir(directory))
+                self.assertEqual(b'<a><b></b></a>', read_file(filename, 'rb'))
+
     def test_c14n_file_gzip(self):
         tree = self.parse(b'<a>'+b'<b/>'*200+b'</a>')
         with tmpfile() as filename:

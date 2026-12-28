@@ -782,6 +782,19 @@ cdef int _serialise_node(tree.xmlOutputBuffer* c_buffer, const_xmlChar* c_doctyp
     return error_result
 
 
+cdef bytes _escapeFilePath(bytes filename8):
+    """URL-escape all special characters in a file path, not only the '%'.
+    libxml2 unescapes only paths that it can parse as a URL, e.g. not if they contain a space.
+    """
+    c_escaped = uri.xmlURIEscapeStr(_xcstr(filename8), b"/")
+    if c_escaped is NULL:
+        raise MemoryError()
+    try:
+        return <bytes>c_escaped
+    finally:
+        tree.xmlFree(c_escaped)
+
+
 cdef _FilelikeWriter _create_output_buffer(
         f, const_char* c_enc, int c_compression,
         tree.xmlOutputBuffer** c_buffer_ret, bint close):
@@ -809,7 +822,10 @@ cdef _FilelikeWriter _create_output_buffer(
                     or filename8[:7].lower() == b'file://'):
                 # A file path (not a URL) containing the '%' URL escape character.
                 # libxml2 uses URL-unescaping on these, so escape the path before passing it in.
-                filename8 = filename8.replace(b'%', b'%25')
+                if filename8[:7].lower() == b'file://':
+                    filename8 = filename8.replace(b'%', b'%25')
+                else:
+                    filename8 = _escapeFilePath(filename8)
             c_buffer = tree.xmlOutputBufferCreateFilename(
                 _cstr(filename8), enchandler, c_compression)
             if c_buffer is NULL:
@@ -889,6 +905,9 @@ cdef _tofilelikeC14N(f, _Element element, bint exclusive, bint with_comments,
 
         if _isString(f):
             filename8 = _encodeFilename(f)
+            if b'%' in filename8 and _isFilePath(
+                    <const xmlChar*>filename8) not in (NO_FILE_PATH, ABS_WIN_FILE_PATH):
+                filename8 = _escapeFilePath(filename8)
             c_filename = _cstr(filename8)
             with nogil:
                 error = c14n.xmlC14NDocSave(

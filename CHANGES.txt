@@ -166,6 +166,11 @@ Bugs fixed
   while it runs Python code.
   Patch by Pierre-Yves Le Borgne.
 
+* LP#2193526: Writing to a file path that contained a ``%`` together with a space or other characters
+  that are not allowed in URLs created a file with a different name.  Writing C14N output to a path with
+  URL escapes like ``%20`` had the same problem.
+  Patch by Spilios Dimakopoulos.
+
 * GH#652: Some C compiler warnings about undefined behaviour were resolved.
   Patch by Mike Kruskal.
 
