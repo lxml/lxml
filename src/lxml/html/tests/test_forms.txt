@@ -237,3 +237,81 @@ some <b>text<br>content</b> with tags
 abc<br>def
 >>> len(ta)
 0
+
+Checkboxes and radios submit their ``value`` attribute.  An empty
+``value=""`` is a real value and is kept as ``''``, while a checked
+input with no ``value`` attribute at all is ``'on'``, consistently in
+``.value``, ``form_values()``, ``.value_options`` and the group setters:
+
+>>> form = fromstring('''<html><body>
+... <form>
+...   <input type="checkbox" name="cb_empty" value="" checked>
+...   <input type="checkbox" name="cb_missing" checked>
+...   <input type="checkbox" name="cb_off" value="">
+...   <input type="radio" name="r_empty" value="" checked>
+...   <input type="radio" name="r_empty" value="x">
+...   <input type="radio" name="r_missing" checked>
+...   <input type="radio" name="r_missing" value="y">
+...   <input type="checkbox" name="c_group" value="" checked>
+...   <input type="checkbox" name="c_group" value="x">
+...   <input type="checkbox" name="c_group">
+...   <input type="checkbox" name="c_group" value="y" checked>
+... </form>
+... </body></html>''').forms[0]
+>>> form.inputs['cb_empty'].value
+''
+>>> form.inputs['cb_missing'].value
+'on'
+>>> print(form.inputs['cb_off'].value)
+None
+>>> print(urlencode(form.form_values()))
+cb_empty=&cb_missing=on&r_empty=&r_missing=on&c_group=&c_group=y
+>>> radios = form.inputs['r_empty']
+>>> radios.value
+''
+>>> radios.value_options
+['', 'x']
+>>> radios.value = 'x'
+>>> radios.value
+'x'
+>>> radios.value = ''
+>>> radios.value
+''
+>>> radios = form.inputs['r_missing']
+>>> radios.value
+'on'
+>>> radios.value_options
+['on', 'y']
+>>> radios.value = 'y'
+>>> radios.value
+'y'
+>>> radios.value = 'on'
+>>> radios.value
+'on'
+>>> print(radios[0].get('value'))
+None
+>>> [radio.checked for radio in radios]
+[True, False]
+>>> radios.value = 'nope'
+Traceback (most recent call last):
+    ...
+ValueError: There is no radio input with the value 'nope'
+>>> group = form.inputs['c_group']
+>>> group.value_options
+['', 'x', 'on', 'y']
+>>> sorted(group.value)
+['', 'y']
+>>> 'on' in group.value
+False
+>>> group.value.add('on')
+>>> sorted(group.value)
+['', 'on', 'y']
+>>> group.value.remove('')
+>>> group.value.remove('on')
+>>> sorted(group.value)
+['y']
+>>> group.value = ['', 'on']
+>>> sorted(group.value)
+['', 'on']
+>>> [el.get('value') for el in group if 'checked' in el.attrib]
+['', None]

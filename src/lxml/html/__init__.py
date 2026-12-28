@@ -1453,6 +1453,18 @@ class MultipleSelectOptions(SetMixin):
             self.select.name)
 
 
+def _checkable_input_value(el):
+    """
+    Return the value a checkbox or radio ``<input>`` submits when it is
+    checked: its ``value`` attribute, or ``'on'`` if it has none.
+
+    An empty ``value=""`` is a real value and is returned as ``''``.
+    The ``checked`` state is not looked at.
+    """
+    value = el.get('value')
+    return 'on' if value is None else value
+
+
 class RadioGroup(list):
     """
     This object represents several ``<input type=radio>`` elements
@@ -1470,7 +1482,7 @@ class RadioGroup(list):
         """
         for el in self:
             if 'checked' in el.attrib:
-                return el.get('value')
+                return _checkable_input_value(el)
         return None
 
     @value.setter
@@ -1478,7 +1490,7 @@ class RadioGroup(list):
         checked_option = None
         if value is not None:
             for el in self:
-                if el.get('value') == value:
+                if _checkable_input_value(el) == value:
                     checked_option = el
                     break
             else:
@@ -1498,7 +1510,7 @@ class RadioGroup(list):
         """
         Returns a list of all the possible values.
         """
-        return [el.get('value') for el in self]
+        return [_checkable_input_value(el) for el in self]
 
     def __repr__(self):
         return '%s(%s)' % (
@@ -1543,7 +1555,7 @@ class CheckboxGroup(list):
         """
         Returns a list of all the possible values.
         """
-        return [el.get('value') for el in self]
+        return [_checkable_input_value(el) for el in self]
 
     def __repr__(self):
         return '%s(%s)' % (
@@ -1561,13 +1573,13 @@ class CheckboxValues(SetMixin):
 
     def __iter__(self):
         return iter([
-            el.get('value')
+            _checkable_input_value(el)
             for el in self.group
             if 'checked' in el.attrib])
 
     def add(self, value):
         for el in self.group:
-            if el.get('value') == value:
+            if _checkable_input_value(el) == value:
                 el.set('checked', '')
                 break
         else:
@@ -1575,7 +1587,7 @@ class CheckboxValues(SetMixin):
 
     def remove(self, value):
         for el in self.group:
-            if el.get('value') == value:
+            if _checkable_input_value(el) == value:
                 if 'checked' in el.attrib:
                     del el.attrib['checked']
                 else:
@@ -1614,13 +1626,14 @@ class InputElement(InputMixin, HtmlElement):
         """
         Get/set the value of this element, using the ``value`` attribute.
 
-        Also, if this is a checkbox and it has no value, this defaults
-        to ``'on'``.  If it is a checkbox or radio that is not
-        checked, this returns None.
+        Also, if this is a checked checkbox or radio that has no
+        ``value`` attribute, this defaults to ``'on'``.  An empty
+        ``value=""`` is returned as ``''``.  If it is a checkbox or
+        radio that is not checked, this returns None.
         """
         if self.checkable:
             if self.checked:
-                return self.get('value') or 'on'
+                return _checkable_input_value(self)
             else:
                 return None
         return self.get('value')
