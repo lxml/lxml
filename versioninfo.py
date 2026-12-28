@@ -41,12 +41,9 @@ def changes():
     with io.open(os.path.join(get_base_dir(), "CHANGES.txt"), 'r', encoding='utf8') as f:
         lines = []
         for line in f:
-            if line.startswith('====='):
-                if len(lines) > 1:
-                    break
-            if lines:
-                lines.append(line)
-            elif line.startswith(_version):
+            if len(lines) > 1 and line.startswith('====='):
+                break
+            if lines or line.startswith(_version):
                 lines.append(line)
     return ''.join(lines[:-1])
 
