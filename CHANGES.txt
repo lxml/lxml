@@ -132,6 +132,11 @@ Bugs fixed
   in other threads could see inconsistent trees or crash.
   Patch by Pierre-Yves Le Borgne.
 
+* XPath expressions without extension functions that used ``re:match()`` of the EXSLT regular
+  expressions deadlocked since lxml 7.0a1 when the document came from the default parser of the
+  thread, e.g. from ``fromstring()``.
+  Patch by Pierre-Yves Le Borgne.
+
 * LP#2175573: Reading the ``message`` or ``filename`` of a shared error log entry from several
   threads at the same time could crash in free-threaded Python.  With file system encodings
   that Python decodes in Python code, such as KOI8-R, the ``filename`` could also come out
