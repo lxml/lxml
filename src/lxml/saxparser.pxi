@@ -795,6 +795,10 @@ cdef void _handleSaxTargetDoctype(void* ctxt, const_xmlChar* c_name,
     if c_ctxt._private is NULL or xmlparser.xmlCtxtIsStopped(c_ctxt):
         return
     context = <_SaxParserContext>c_ctxt._private
+    # Let libxml2 create the DTD first, so that the entity and attribute
+    # declarations of the internal subset can be stored in it.
+    if context._origSaxDoctype is not NULL:
+        context._origSaxDoctype(c_ctxt, c_name, c_public, c_system)
     try:
         context._target._handleSaxDoctype(
             funicodeOrNone(c_name),

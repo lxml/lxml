@@ -117,7 +117,11 @@ def unpack_zipfile(zipfn, destdir):
 LIBXML2_LOCATION = 'https://download.gnome.org/sources/libxml2/'
 LIBXSLT_LOCATION = 'https://download.gnome.org/sources/libxslt/'
 LIBICONV_LOCATION = 'https://ftp.gnu.org/pub/gnu/libiconv/'
+# GNU's redirector to its mirrors, for when ftp.gnu.org cannot be reached.
+LIBICONV_MIRRORS = ['https://ftpmirror.gnu.org/libiconv/']
 ZLIB_LOCATION = 'https://zlib.net/'
+# zlib's release archives on GitHub, for when zlib.net does not serve the archive.
+ZLIB_MIRROR = 'https://github.com/madler/zlib/releases/download/v{version}/'
 match_libfile_version = re.compile('^[^-]*-([.0-9-]+)[.].*').match
 
 
@@ -297,15 +301,16 @@ def download_libiconv(dest_dir, version=None):
     version_re = re.compile(r'libiconv-([0-9.]+[0-9])[.]tar[.]gz')
     filename = 'libiconv-%s.tar.gz'
     return download_library(dest_dir, LIBICONV_LOCATION, 'libiconv',
-                            version_re, filename, version=version)
+                            version_re, filename, version=version, mirrors=LIBICONV_MIRRORS)
 
 
 def download_zlib(dest_dir, version):
     """Downloads zlib, returning the filename where the library was downloaded"""
     version_re = re.compile(r'zlib-([0-9.]+[0-9])[.]tar[.]gz')
     filename = 'zlib-%s.tar.gz'
+    mirrors = [ZLIB_MIRROR.format(version=version)] if version else []
     return download_library(dest_dir, ZLIB_LOCATION, 'zlib',
-                            version_re, filename, version=version)
+                            version_re, filename, version=version, mirrors=mirrors)
 
 
 def find_max_version(libname, filenames, version_re=None):
@@ -356,7 +361,7 @@ def find_existing_download(dest_dir, name, filename):
     return dest_filepath
 
 
-def download_library(dest_dir, location, name, version_re, filename, version=None):
+def download_library(dest_dir, location, name, version_re, filename, version=None, mirrors=()):
     if version is None:
         try:
             if location.startswith('ftp://'):
@@ -387,24 +392,30 @@ def download_library(dest_dir, location, name, version_re, filename, version=Non
     if existing_file:
         return existing_file
 
-    full_url = urljoin(location, filename)
     dest_filepath = Path(dest_dir) / filename
-    print('Downloading %s into %s from %s' % (name, dest_filepath, full_url))
-    for retry_after_seconds in (2, 5, 10, None):
-        try:
-            urlretrieve(full_url, dest_filepath)
-        except urllib.error.URLError as exc:
-            if retry_after_seconds is None:
-                print(f"Download failed: {exc}")
-                break
+    digest = ARCHIVE_HASHES.get(filename)
+    locations = [location]
+    if digest and hasattr(hashlib, 'file_digest'):
+        # Use mirrors only for archives whose checksum we know and check.
+        locations += mirrors
+    for download_location in locations:
+        full_url = urljoin(download_location, filename)
+        print('Downloading %s into %s from %s' % (name, dest_filepath, full_url))
+        for retry_after_seconds in (2, 5, 10, None):
+            try:
+                urlretrieve(full_url, dest_filepath)
+            except urllib.error.URLError as exc:
+                if retry_after_seconds is None:
+                    print(f"Download failed: {exc}")
+                    break
+                else:
+                    print(f"Download failed: {exc}, retrying in {int(retry_after_seconds)} seconds…")
+                time.sleep(retry_after_seconds)
             else:
-                print(f"Download failed: {exc}, retrying in {int(retry_after_seconds)} seconds…")
-            time.sleep(retry_after_seconds)
-        else:
-            if file_exists(dest_filepath, digest=ARCHIVE_HASHES.get(filename)):
-                return dest_filepath
+                if file_exists(dest_filepath, digest=digest):
+                    return dest_filepath
 
-    if not file_exists(dest_filepath, digest=ARCHIVE_HASHES.get(filename)):
+    if not file_exists(dest_filepath, digest=digest):
         try:
             # Provide debug information if downloading retrieves something else (e.g. an HTML error page).
             if dest_filepath.exists():

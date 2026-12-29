@@ -1033,6 +1033,19 @@ cdef void _releaseProxyNode(_Element self) noexcept:
         freeSubtree(c_top)
 
 
+cdef bint _isNullUnderLock(_Document doc, xmlNode** c_link) noexcept:
+    """Read a link of a node (its parent, a sibling or its first child) again under the read
+    lock, after an unlocked read found it NULL.  A thread that moves an element unlinks it for
+    a moment, and one that replaces the children of an element removes them all first, while
+    it holds the write lock.
+    """
+    cdef bint is_null
+    doc.lock_read()
+    is_null = c_link[0] is NULL
+    doc.unlock_read()
+    return is_null
+
+
 @cython.no_gc_clear
 cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
     """Element class.
@@ -1947,8 +1960,9 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         """
         cdef xmlNode* c_node
         #_assertValidNode(self) # not needed
-        if self._c_node is NULL or self._c_node.parent is NULL:
+        if self._c_node is NULL:
             return None
+        # Moving the element unlinks it for a moment, so its links can only be read under the lock.
         doc = self._doc
         doc.lock_read()
         try:
@@ -2024,8 +2038,9 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         """
         cdef xmlNode* c_node
         #_assertValidNode(self) # not needed
-        if self._c_node is NULL or self._c_node.next is NULL:
+        if self._c_node is NULL:
             return None
+        # Moving the element unlinks it for a moment, so its links can only be read under the lock.
         doc = self._doc
         doc.lock_read()
         try:
@@ -2043,8 +2058,9 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         """
         cdef xmlNode* c_node
         #_assertValidNode(self) # not needed
-        if self._c_node is NULL or self._c_node.prev is NULL:
+        if self._c_node is NULL:
             return None
+        # Moving the element unlinks it for a moment, so its links can only be read under the lock.
         doc = self._doc
         doc.lock_read()
         try:
@@ -2069,10 +2085,11 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         Can be restricted to find only elements with specific tags,
         see `iter`.
         """
-        if preceding:
-            if not self._c_node or not self._c_node.prev:
-                return ITER_EMPTY
-        elif not self._c_node or not self._c_node.next:
+        cdef xmlNode** c_link
+        if self._c_node is NULL:
+            return ITER_EMPTY
+        c_link = &self._c_node.prev if preceding else &self._c_node.next
+        if c_link[0] is NULL and _isNullUnderLock(self._doc, c_link):
             return ITER_EMPTY
         if tag is not None:
             tags += (tag,)
@@ -2086,7 +2103,9 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         Can be restricted to find only elements with specific tags,
         see `iter`.
         """
-        if not self._c_node or not self._c_node.parent:
+        if self._c_node is NULL:
+            return ITER_EMPTY
+        if self._c_node.parent is NULL and _isNullUnderLock(self._doc, &self._c_node.parent):
             return ITER_EMPTY
         if tag is not None:
             tags += (tag,)
@@ -2101,7 +2120,9 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         itself.  The returned elements can be restricted to find only elements
         with specific tags, see `iter`.
         """
-        if not self._c_node or not self._c_node.children:
+        if self._c_node is NULL:
+            return ITER_EMPTY
+        if self._c_node.children is NULL and _isNullUnderLock(self._doc, &self._c_node.children):
             return ITER_EMPTY
         if tag is not None:
             tags += (tag,)
@@ -2116,7 +2137,9 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         elements can be reversed with the 'reversed' keyword and restricted
         to find only elements with specific tags, see `iter`.
         """
-        if not self._c_node or not self._c_node.children:
+        if self._c_node is NULL:
+            return ITER_EMPTY
+        if self._c_node.children is NULL and _isNullUnderLock(self._doc, &self._c_node.children):
             return ITER_EMPTY
         if tag is not None:
             tags += (tag,)

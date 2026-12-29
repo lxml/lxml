@@ -846,7 +846,7 @@ cdef extern from "libxml/xmlerror.h" nogil:
         int int2
         void* node
 
-    ctypedef void (*xmlGenericErrorFunc)(void* ctxt, char* msg, ...) noexcept
+    ctypedef void (*xmlGenericErrorFunc)(void* ctxt, const char* msg, ...) noexcept
     ctypedef void (*xmlStructuredErrorFunc)(void* userData,
                                             const xmlError* error) noexcept
 
