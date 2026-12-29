@@ -78,6 +78,12 @@ Bugs fixed
   Operations that look up or add names in that dictionary now wait while the parser is parsing.
   Patch by Pierre-Yves Le Borgne.
 
+* LP#2175776: ``getparent()``, ``getnext()``, ``getprevious()``, ``itersiblings()``,
+  ``iterancestors()``, ``iterchildren()`` and ``iterdescendants()`` could find nothing
+  while another thread moved the element or replaced the children, especially in
+  free-threaded Python.
+  Patch by Pierre-Yves Le Borgne.
+
 * LP#2164984: Returning non-element types from a parser target in ``XMLDTDID()`` could crash.
 
 * LP#2175575: In free-threaded Python, the ID dictionaries of ``parseid()`` and ``XMLDTDID()``
