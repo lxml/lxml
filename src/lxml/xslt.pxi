@@ -187,7 +187,8 @@ cdef class XSLTAccessControl:
     For convenience, there is also a class member `DENY_ALL` that
     provides an XSLTAccessControl instance that is readily configured
     to deny everything, and a `DENY_WRITE` member that denies all
-    write access but allows read access.
+    write access but allows read access.  `DENY_WRITE` is the default
+    in `XSLT`.
 
     See `XSLT`.
     """
@@ -357,7 +358,7 @@ cdef class XSLT:
       functions or extension elements
     - regexp: enable exslt regular expression support in XPath (default: True)
     - access_control: access restrictions for network or file system
-      (see `XSLTAccessControl`)
+      (see `XSLTAccessControl`, default: ``XSLTAccessControl.DENY_WRITE``)
 
     **Keyword arguments of the XSLT call:**
 
@@ -387,7 +388,7 @@ cdef class XSLT:
         root_node = _rootNodeOrRaise(xslt_input)
 
         # set access control or raise TypeError
-        self._access_control = access_control
+        self._access_control = XSLTAccessControl.DENY_WRITE if access_control is None else access_control
 
         # make a copy of the document as stylesheet parsing modifies it
         doc.lock_read()
@@ -938,8 +939,8 @@ cdef _xsltResultTreeFactory(_Document doc, XSLT xslt, _Document profile):
     return result
 
 
-# functions like "output" and "write" are a potential security risk, but we
-# rely on the user to configure XSLTAccessControl as needed
+# elements like "output" and "write" are a potential security risk, so XSLT()
+# denies write access unless the user configures an XSLTAccessControl
 xslt.xsltRegisterAllExtras()
 
 # enable EXSLT support for XSLT
