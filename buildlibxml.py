@@ -341,13 +341,19 @@ def file_exists(file_path: Path, size=None, digest=None):
     if size is not None:
         if file_path.stat().st_size != size:
             return False
-    if digest is not None and hasattr(hashlib, 'file_digest'):
+    if digest is not None:
         hash_alg = 'sha256'
         if ':' in digest:
             hash_alg, _, digest = digest.partition(':')
         with file_path.open(mode='rb') as f:
-            file_digest = hashlib.file_digest(f, hash_alg)
-        if digest != file_digest.hexdigest():
+            if hasattr(hashlib, 'file_digest'):
+                file_hash = hashlib.file_digest(f, hash_alg)
+            else:
+                # Python < 3.11
+                file_hash = hashlib.new(hash_alg)
+                for block in iter(lambda: f.read(2**16), b''):
+                    file_hash.update(block)
+        if digest != file_hash.hexdigest():
             return False
     return True
 
@@ -395,7 +401,7 @@ def download_library(dest_dir, location, name, version_re, filename, version=Non
     dest_filepath = Path(dest_dir) / filename
     digest = ARCHIVE_HASHES.get(filename)
     locations = [location]
-    if digest and hasattr(hashlib, 'file_digest'):
+    if digest:
         # Use mirrors only for archives whose checksum we know and check.
         locations += mirrors
     for download_location in locations:
