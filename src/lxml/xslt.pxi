@@ -214,8 +214,7 @@ cdef class XSLTAccessControl:
         read_network=True, write_network=False)
 
     def __dealloc__(self):
-        if self._prefs is not NULL:
-            xslt.xsltFreeSecurityPrefs(self._prefs)
+        xslt.xsltFreeSecurityPrefs(self._prefs)
 
     @cython.final
     cdef _setAccess(self, xslt.xsltSecurityOption option, bint allow):
@@ -448,8 +447,7 @@ cdef class XSLT:
                self._xslt_resolver_context._c_style_doc is not NULL:
             tree.xmlFreeDoc(self._xslt_resolver_context._c_style_doc)
         # this cleans up the doc copy as well
-        if self._c_style is not NULL:
-            xslt.xsltFreeStylesheet(self._c_style)
+        xslt.xsltFreeStylesheet(self._c_style)
 
     @property
     def error_log(self):
