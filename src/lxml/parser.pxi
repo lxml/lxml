@@ -426,6 +426,7 @@ cdef class _FileReaderContext:
     cdef Py_ssize_t _bytes_read
     cdef const char* _c_url
     cdef bint _close_file_after_read
+    cdef bint _html_text_stream
 
     def __cinit__(self, filelike, exc_context not None, url, encoding=None, bint close_file=False):
         self._exc_context = exc_context
@@ -481,8 +482,12 @@ cdef class _FileReaderContext:
             c_encoding = _cstr(self._encoding)
         else:
             try:
-                self._bytes = self._readBytes(16)
-                self._bytes_read = _detectBOMEncoding(self._bytes, len(self._bytes), &c_encoding)
+                self._bytes = self._readBytes(16, detect_html_text=ctxt.html)
+                if self._html_text_stream:
+                    # We encoded the text ourselves.  Do not let the HTML parser guess.
+                    c_encoding = "UTF-8"
+                else:
+                    self._bytes_read = _detectBOMEncoding(self._bytes, len(self._bytes), &c_encoding)
             except:
                 self._exc_context._store_raised()
                 return NULL
@@ -510,15 +515,19 @@ cdef class _FileReaderContext:
         finally:
             return result  # swallow any exceptions
 
-    cdef bytes _readBytes(self, count):
+    cdef bytes _readBytes(self, count, bint detect_html_text=False):
         names_dict = _pauseOwnedDict(self._exc_context)
         try:
             data = self._filelike.read(count)
         finally:
             _resumeOwnedDict(names_dict)
         if isinstance(data, bytes):
+            if self._html_text_stream and len(<bytes> data):
+                raise TypeError("HTML file-like object returned bytes after text")
             return <bytes> data
         elif isinstance(data, str):
+            if detect_html_text:
+                self._html_text_stream = True
             if self._encoding is None:
                 return (<str> data).encode('utf8')
             else:
