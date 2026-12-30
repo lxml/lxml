@@ -3154,13 +3154,15 @@ cdef public class _ElementTree [ type LxmlElementTreeType,
                                            smart_strings=smart_strings)
         return evaluator(_path, **_variables)
 
-    def xslt(self, _xslt, extensions=None, access_control=None, **_kw):
-        """xslt(self, _xslt, extensions=None, access_control=None, **_kw)
+    def xslt(self, _xslt, extensions=None, access_control=..., **_kw):
+        """xslt(self, _xslt, extensions=None, access_control=XSLTAccessControl.DENY_WRITE, **_kw)
 
         Transform this document using other document.
 
         xslt is a tree that should be XSLT
         keyword parameters are XSLT transformation parameters.
+
+        See the `XSLT` class for ``extensions`` and ``access_control``.
 
         Returns the transformed tree.
 
@@ -3169,6 +3171,9 @@ cdef public class _ElementTree [ type LxmlElementTreeType,
         class directly.
         """
         self._assertHasRoot()
+        if access_control is ...:
+            # The XSLTAccessControl class is only defined after this one.
+            access_control = XSLTAccessControl.DENY_WRITE
         style = XSLT(_xslt, extensions=extensions,
                      access_control=access_control)
         return style(self, **_kw)
