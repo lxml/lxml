@@ -83,6 +83,36 @@ class ThreadingTestCase(HelperTestCase):
         self._run_thread(run_thread)
         self.assertEqual(xml, tostring(main_root))
 
+    def test_thread_deepcopy_tree_while_other_thread_changes_it(self):
+        # copy.deepcopy() of an ElementTree copies the root element and the comments and
+        # processing instructions around it as the tree was at one time.  Here, another
+        # thread adds a processing instruction while deepcopy() creates the new root element.
+        import copy
+        run_thread = self._run_thread
+        copying = []
+
+        def add_pi():
+            tree.getroot().addprevious(self.etree.PI('added'))
+
+        class Lookup(self.etree.CustomElementClassLookup):
+            def lookup(self, node_type, document, namespace, name):
+                if copying and name == 'root':
+                    copying.clear()
+                    run_thread(add_pi)
+                return None
+
+        parser = self.etree.XMLParser()
+        parser.set_element_class_lookup(Lookup())
+        tree = self.etree.ElementTree(
+            self.etree.XML('<?first?><root><child/></root><!--last-->', parser))
+        copying.append(True)
+        copied = copy.deepcopy(tree)
+        self.assertEqual([], copying)
+        self.assertEqual(b'<?first?><root><child/></root><!--last-->',
+                         self.etree.tostring(copied))
+        self.assertEqual(b'<?first?><?added ?><root><child/></root><!--last-->',
+                         self.etree.tostring(tree))
+
     def test_concurrent_parser_feed(self):
         parser = self.etree.XMLParser()
         parser.feed("<root>")

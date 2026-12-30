@@ -2684,18 +2684,30 @@ cdef public class _ElementTree [ type LxmlElementTreeType,
 
     def __deepcopy__(self, memo):
         cdef _Element root
-        cdef _Document doc
+        cdef _Document doc, new_doc
         cdef xmlDoc* c_doc
+        cdef xmlNode* c_node
         if self._context_node is not None:
-            root = self._context_node.__copy__()
-            assert root is not None
+            root = self._context_node
             _assertValidNode(root)
-            names_dict = root._doc.lock_dict()
+            doc = root._doc
+            # Copy the root node, and the comments, PIs and DTD around it, under one read lock.
+            doc.lock_read()
             try:
-                _copyNonElementSiblings(self._context_node._c_node, root._c_node)
+                c_doc = _copyDocRoot(doc._c_doc, root._c_node, doc) # recursive
+                new_doc = _documentFactory(c_doc, doc._parser)
+                c_node = c_doc.children
+                while c_node is not NULL and c_node.type != root._c_node.type:
+                    c_node = c_node.next
+                assert c_node is not NULL
+                names_dict = new_doc.lock_dict()
+                try:
+                    _copyNonElementSiblings(root._c_node, c_node)
+                finally:
+                    _unlockDict(names_dict)
             finally:
-                _unlockDict(names_dict)
-            return _elementTreeFactory(None, root)
+                doc.unlock_read()
+            return _elementTreeFactory(None, _elementFactory(new_doc, c_node))
         elif self._doc is not None:
             _assertValidDoc(self._doc)
             doc = self._doc
