@@ -160,6 +160,8 @@ class ETreeXMLSchemaTestCase(HelperTestCase):
             ('<a>\n\n</a>', 3),                  # missing child, found at the end tag
             ('<a\n x="1">\n<b>1</b>\n</a>', 2),   # unexpected attribute
             ('<!DOCTYPE a [<!ENTITY e "<c/>">]>\n<a>\n<b>1</b>\n&e;\n</a>', 4),  # inside of an entity
+            ('<!DOCTYPE a [<!ENTITY e "<c/>"><!ENTITY f "&#10;&e;"><!ENTITY g "&f;">]>\n'
+             '<a>\n<b>1</b>\n\n&g;\n</a>', 5),  # inside of nested entities
         ]:
             with self.subTest(xml=xml):
                 parser = etree.XMLParser(schema=schema)
@@ -190,6 +192,17 @@ class ETreeXMLSchemaTestCase(HelperTestCase):
                     parse()
                 self.assertEqual(3, caught.exception.lineno)
                 self.assertEqual(filename, caught.exception.filename)
+
+    def test_xmlschema_parse_error_file_position_nested_entities(self):
+        schema = self._make_schema_for_error_positions()
+        with tmpfile(suffix='.xml') as filename:
+            write_to_file(
+                filename,
+                '<!DOCTYPE a [<!ENTITY e "<c/>"><!ENTITY f "&#10;&e;">]>\n<a>\n<b>1</b>\n\n&f;\n</a>')
+            with self.assertRaises(etree.XMLSyntaxError) as caught:
+                etree.parse(filename, etree.XMLParser(schema=schema))
+            self.assertEqual(5, caught.exception.lineno)
+            self.assertEqual(filename, caught.exception.filename)
 
     def test_xmlschema_feed_parser_error_line(self):
         schema = self._make_schema_for_error_positions()

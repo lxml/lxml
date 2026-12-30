@@ -194,13 +194,14 @@ cdef int _locateParserInput(void* ctxt, const char** c_filename, unsigned long* 
     c_line[0] = 0
 
     c_ctxt = <xmlparser.xmlParserCtxt*> ctxt
-    parser_input = c_ctxt.input
-    if parser_input is not NULL and parser_input.filename is NULL and c_ctxt.inputNr > 1:
-        # Report the position of the entity reference, not the one inside of the entity.
-        parser_input = c_ctxt.inputTab[c_ctxt.inputNr - 2]
-    if parser_input is NULL:
+    cdef int input_index = c_ctxt.inputNr - 1
+    if input_index < 0:
         return -1
+    # Report the position of the outermost entity reference, not the one inside of (nested) internal entities.
+    while input_index > 0 and c_ctxt.inputTab[input_index].filename is NULL:
+        input_index -= 1
 
+    parser_input = c_ctxt.inputTab[input_index]
     c_filename[0] = parser_input.filename
     c_line[0] = parser_input.line
     return 0
