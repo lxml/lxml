@@ -402,6 +402,16 @@ class ETreeOnlyTestCase(HelperTestCase):
             b'<test xmlns:n="http://test/ns" a="6" b="10" c="20"><x a="4"></x></test>',
             self._writeElement(root))
 
+    def test_strip_attributes_wildcard(self):
+        xml = b'<test xmlns:n="urn:test" a="1"><x n:b="2">text</x></test>'
+        for names in [('*',), ('{*}*',), ('a', '*')]:
+            with self.subTest(names=names):
+                root = self.etree.XML(xml)
+                self.etree.strip_attributes(root, *names)
+                self.assertEqual(
+                    b'<test xmlns:n="urn:test"><x>text</x></test>',
+                    self._writeElement(root))
+
     def test_strip_elements(self):
         XML = self.etree.XML
         xml = b'<test><a><b><c/></b></a><x><a><b/><c/></a></x></test>'
