@@ -2,7 +2,7 @@
 lxml changelog
 ==============
 
-7.0.0b2 (2026-??-??)
+7.0.0b2 (2027-??-??)
 ====================
 
 Features added
@@ -180,7 +180,7 @@ Bugs fixed
 * GH#652: Some C compiler warnings about undefined behaviour were resolved.
   Patch by Mike Kruskal.
 
-* GH#691: A C compiler warnings about ``Py_UNICODE`` usage in Python 3.13+ was resolved.
+* GH#691: A C compiler warning about ``Py_UNICODE`` usage in Python 3.13+ was resolved.
   Patch by Pierre-Yves Le Borgne.
 
 * GH#554, GH#610, GH#612, GH#625, LP#1710409: Some test portability issues were resolved.
