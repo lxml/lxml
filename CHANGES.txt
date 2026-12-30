@@ -62,6 +62,12 @@ Features added
   for the whole spinning phase of CPython's mutex (CPython issue gh-162421).
   Patch by Pierre-Yves Le Borgne.
 
+* In PyPy, modifying a document while other threads read it, or other documents of the same
+  parser, is much faster.  Each hand-off of the document lock between a writer and the readers
+  that waited for it could wait for PyPy's GIL for up to seconds.  With the GIL in CPython,
+  these hand-offs are faster, too.
+  Patch by Pierre-Yves Le Borgne.
+
 * ``CDATA`` objects gained a string representation.
 
 * GH#633: The benchmark suite now uses ``pytest-benchmark``.

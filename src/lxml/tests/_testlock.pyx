@@ -10,6 +10,10 @@ from contextlib import contextmanager
 include "../rwlock.pxi"
 
 
+# With the GIL, the readers that wait for a writer pass the hand-off without the GIL.
+handoff_without_gil = HANDOFF_WITHOUT_GIL
+
+
 cdef class _RWLock:
     cdef RWLock _lock
 
@@ -67,6 +71,20 @@ cdef class _RWLock:
 
     def unlock_write(self):
         self._lock.unlock_write()
+
+    def unlock_write_and_wait_for_readers(self):
+        """Release the write lock, then wait without releasing the GIL until the readers
+        that waited for the writer have passed the hand-off.
+
+        Returns False if they have not passed it after 10 million spins.
+        """
+        cdef int _spin
+        self._lock.unlock_write()
+        for _spin in range(10_000_000):
+            if atomic_load(&self._lock._readers_waiting) <= 0:
+                return True
+            yield_cpu()
+        return False
 
     def lock_write_with(self, _RWLock second_lock):
         """Lock two locks for writing at the same time.
