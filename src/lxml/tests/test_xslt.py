@@ -944,7 +944,7 @@ class ETreeXSLTTestCase(HelperTestCase):
                           access_control=access_control)
         self.assertRaises(etree.XSLTApplyError, xslt, etree.XML('<a/>'))
 
-    def _test_xslt_write(self, access_control=None):
+    def _test_xslt_write(self, **kwargs):
         """Return whether a stylesheet can write a file, and if not, the exception."""
         with TemporaryDirectory() as temp_dir:
             path = os.path.join(temp_dir, "written.xml")
@@ -958,14 +958,29 @@ class ETreeXSLTTestCase(HelperTestCase):
     <result><exsl:document href="{$path}"><written/></exsl:document></result>
   </xsl:template>
 </xsl:stylesheet>''')
-            exception = None
-            try:
-                result = etree.ElementTree(etree.XML('<a/>')).xslt(
-                    xslt, access_control=access_control, path=etree.XSLT.strparam(path2url(path)))
-                self.assertEqual(result.getroot().tag, 'result')
-            except etree.XSLTApplyError as exc:
-                exception = exc
-            return os.path.exists(path), exception
+            path_param = etree.XSLT.strparam(path2url(path))
+            document = etree.ElementTree(etree.XML('<a/>'))
+
+            results = []
+            for transform in (
+                lambda: etree.XSLT(xslt, **kwargs)(document, path=path_param),
+                lambda: document.xslt(xslt, path=path_param, **kwargs),
+            ):
+                exception = None
+                try:
+                    result = transform()
+                    self.assertEqual(result.getroot().tag, 'result')
+                except etree.XSLTApplyError as exc:
+                    exception = exc
+                written = os.path.exists(path)
+                if written:
+                    os.unlink(path)
+                results.append((written, exception))
+
+            # XSLT() and ElementTree.xslt() behave in the same way.
+            self.assertEqual(results[0][0], results[1][0])
+            self.assertEqual(str(results[0][1]), str(results[1][1]))
+            return results[0]
 
     def test_xslt_document_write_default(self):
         written, exception = self._test_xslt_write()
@@ -973,12 +988,17 @@ class ETreeXSLTTestCase(HelperTestCase):
         self.assertIn('denied', str(exception))
 
     def test_xslt_document_write_deny(self):
-        written, exception = self._test_xslt_write(etree.XSLTAccessControl.DENY_WRITE)
+        written, exception = self._test_xslt_write(access_control=etree.XSLTAccessControl.DENY_WRITE)
         self.assertFalse(written)
         self.assertIn('denied', str(exception))
 
     def test_xslt_document_write_allow(self):
-        written, exception = self._test_xslt_write(etree.XSLTAccessControl())
+        written, exception = self._test_xslt_write(access_control=etree.XSLTAccessControl(write_file=True))
+        self.assertTrue(written)
+        self.assertIsNone(exception)
+
+    def test_xslt_document_write_no_access_control(self):
+        written, exception = self._test_xslt_write(access_control=None)
         self.assertTrue(written)
         self.assertIsNone(exception)
 

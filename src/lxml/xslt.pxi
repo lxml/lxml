@@ -188,7 +188,7 @@ cdef class XSLTAccessControl:
     provides an XSLTAccessControl instance that is readily configured
     to deny everything, and a `DENY_WRITE` member that denies all
     write access but allows read access.  `DENY_WRITE` is the default
-    in `XSLT`.
+    in `XSLT()` for lxml 7.0 and later. Older versions allowed all access.
 
     See `XSLT`.
     """
@@ -343,7 +343,7 @@ cdef class _XSLTQuotedStringParam:
 
 @cython.no_gc_clear
 cdef class XSLT:
-    """XSLT(self, xslt_input, extensions=None, regexp=True, access_control=None)
+    """XSLT(self, xslt_input, extensions=None, regexp=True, access_control=XSLTAccessControl.DENY_WRITE)
 
     Turn an XSL document into an XSLT object.
 
@@ -358,7 +358,8 @@ cdef class XSLT:
       functions or extension elements
     - regexp: enable exslt regular expression support in XPath (default: True)
     - access_control: access restrictions for network or file system
-      (see `XSLTAccessControl`, default: ``XSLTAccessControl.DENY_WRITE``)
+      (see `XSLTAccessControl`, default: ``XSLTAccessControl.DENY_WRITE``),
+      or None to disable the access control
 
     **Keyword arguments of the XSLT call:**
 
@@ -375,7 +376,7 @@ cdef class XSLT:
     cdef _ErrorLog _error_log
 
     def __init__(self, xslt_input, *, extensions=None, regexp=True,
-                 access_control=None):
+                 access_control=XSLTAccessControl.DENY_WRITE):
         if self._c_style is not NULL:
             raise RuntimeError("Repeated call to XSLT.__init__()")
 
@@ -388,7 +389,7 @@ cdef class XSLT:
         root_node = _rootNodeOrRaise(xslt_input)
 
         # set access control or raise TypeError
-        self._access_control = XSLTAccessControl.DENY_WRITE if access_control is None else access_control
+        self._access_control = access_control
 
         # make a copy of the document as stylesheet parsing modifies it
         doc.lock_read()
@@ -940,7 +941,7 @@ cdef _xsltResultTreeFactory(_Document doc, XSLT xslt, _Document profile):
 
 
 # elements like "output" and "write" are a potential security risk, so XSLT()
-# denies write access unless the user configures an XSLTAccessControl
+# denies write access unless the user passes a different access control
 xslt.xsltRegisterAllExtras()
 
 # enable EXSLT support for XSLT

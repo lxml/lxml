@@ -274,12 +274,13 @@ operations:
 
 The constant ``XSLTAccessControl.DENY_WRITE`` is used if you do not pass an
 ``access_control`` argument.  If you trust a stylesheet that writes files, e.g.
-with ``exsl:document``, pass an ``XSLTAccessControl()`` object, which allows
-everything by default:
+with ``exsl:document``, disable the access control mechanisms completely by passing
+``access_control=None`` or allow file write access explicitly with
+``access_control=XSLTAccessControl(write_file=True)``:
 
 .. sourcecode:: pycon
 
-  >>> transform = etree.XSLT(honk_doc, access_control=etree.XSLTAccessControl())
+  >>> transform = etree.XSLT(honk_doc, access_control=None)
   Resolved url honk:test as prefix honk
 
 There are a few things to keep in mind:
