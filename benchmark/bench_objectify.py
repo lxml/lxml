@@ -1,11 +1,16 @@
 import pytest
-from lxml import etree, objectify
+from lxml import builder, etree, objectify
 
 import trees
 from trees import ALL_TREES, on_trees, text_variants
 
 # The whole module needs lxml, so --lib=et deselects it.
 pytestmark = pytest.mark.lxml_only
+
+TEXT_FRAGMENT_COUNTS = (100, 1000, 10000)
+TEXT_FRAGMENT_SIZES = pytest.mark.parametrize(
+    "fragment_count", TEXT_FRAGMENT_COUNTS,
+    ids=[f"fragments{count}" for count in TEXT_FRAGMENT_COUNTS])
 
 _objectify_trees = {}
 
@@ -25,6 +30,28 @@ def source_tree(tree_no, text_no, attrs_no):
 def children(source_tree):
     # Slicing an objectify element returns its same-tag siblings, not its children.
     return source_tree.getchildren()
+
+
+@pytest.fixture
+def text_fragments(fragment_count):
+    "Small text fragments, prepared outside the timed benchmark."
+    return tuple('fragment %d ' % i for i in range(fragment_count))
+
+
+@pytest.fixture
+def builder_text_factory():
+    "The text-element factory from lxml.builder.ElementMaker."
+    return builder.ElementMaker().text
+
+
+@pytest.fixture
+def objectify_text_factory():
+    "The text-element factory from objectify.ElementMaker."
+    return objectify.ElementMaker().text
+
+
+def _assemble_text(factory, fragments):
+    return factory(*fragments)
 
 
 # The attribute lookups need a "{abc}zzzzz" child, which tree 3 does not have.
@@ -158,3 +185,13 @@ def test_elementmaker(benchmark, children):
                 )
             )
     benchmark(run)
+
+
+@TEXT_FRAGMENT_SIZES
+def test_builder_elementmaker_text_fragments(benchmark, builder_text_factory, text_fragments):
+    benchmark(_assemble_text, builder_text_factory, text_fragments)
+
+
+@TEXT_FRAGMENT_SIZES
+def test_objectify_elementmaker_text_fragments(benchmark, objectify_text_factory, text_fragments):
+    benchmark(_assemble_text, objectify_text_factory, text_fragments)

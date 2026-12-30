@@ -319,12 +319,8 @@ __GLOBAL_PARSER_CONTEXT.initMainParserContext()
 # name of Python Py_UNICODE encoding as known to libxml2
 cdef const_char* _PY_UNICODE_ENCODING = NULL
 
-cdef extern from *:
-    """
-    #if defined(Py_LIMITED_API)
-        #define  Py_UNICODE wchar_t
-    #endif
-    """
+# Py_UNICODE is wchar_t since Python 3.3 and deprecated since Python 3.13.
+from libc.stddef cimport wchar_t
 
 cdef int _setupPythonUnicode() except -1:
     """Sets _PY_UNICODE_ENCODING to the internal encoding name of Python unicode
@@ -335,7 +331,7 @@ cdef int _setupPythonUnicode() except -1:
     cdef tree.xmlCharEncodingHandler* enchandler
     cdef Py_ssize_t l
     cdef const_char* enc
-    cdef Py_UNICODE *uchars = [c'<', c't', c'e', c's', c't', c'/', c'>']
+    cdef wchar_t *uchars = [c'<', c't', c'e', c's', c't', c'/', c'>']
     cdef const_xmlChar* buffer = <const_xmlChar*>uchars
     # apparently, libxml2 can't detect UTF-16 on some systems
     if (buffer[0] == c'<' and buffer[1] == c'\0' and
@@ -346,7 +342,7 @@ cdef int _setupPythonUnicode() except -1:
         enc = "UTF-16BE"
     else:
         # let libxml2 give it a try
-        enc = _findEncodingName(buffer, sizeof(Py_UNICODE) * 7)
+        enc = _findEncodingName(buffer, sizeof(wchar_t) * 7)
         if enc is NULL:
             # not my fault, it's YOUR broken system :)
             return 0
@@ -859,9 +855,10 @@ cdef class _ParserContext(_ResolverContext):
         current_tid = python.PyThread_get_thread_ident() + 1  # allow 0 == no thread
         if self._lock_owner_tid == current_tid:
             raise RuntimeError("Parser is already used by this thread. Raising to prevent deadlock.")
-        # Lock the dict first: its owner may start a parser run, e.g. in XInclude.
-        owns_dict = self._dict.lock_owned()
+        # Wait for the parser before owning the dict: a parser run releases the dict while
+        # resolvers and file-like objects run, and must be able to own it again.
         self._lock.acquire()
+        owns_dict = self._dict.lock_owned()
         self._lock_owner_tid = current_tid
         self._owns_dict = owns_dict
         self._error_log.clear()

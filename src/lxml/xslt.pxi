@@ -214,8 +214,7 @@ cdef class XSLTAccessControl:
         read_network=True, write_network=False)
 
     def __dealloc__(self):
-        if self._prefs is not NULL:
-            xslt.xsltFreeSecurityPrefs(self._prefs)
+        xslt.xsltFreeSecurityPrefs(self._prefs)
 
     @cython.final
     cdef _setAccess(self, xslt.xsltSecurityOption option, bint allow):
@@ -448,8 +447,7 @@ cdef class XSLT:
                self._xslt_resolver_context._c_style_doc is not NULL:
             tree.xmlFreeDoc(self._xslt_resolver_context._c_style_doc)
         # this cleans up the doc copy as well
-        if self._c_style is not NULL:
-            xslt.xsltFreeStylesheet(self._c_style)
+        xslt.xsltFreeStylesheet(self._c_style)
 
     @property
     def error_log(self):
@@ -813,15 +811,15 @@ cdef class _XSLTResultTree(_ElementTree):
         if writer is None:
             with nogil:
                 r = xslt.xsltSaveResultTo(c_buffer, doc._c_doc, self._xslt._c_style)
-                rclose = tree.xmlOutputBufferClose(c_buffer)
+                rclose = _closeOutputBuffer(c_buffer)
         else:
             r = xslt.xsltSaveResultTo(c_buffer, doc._c_doc, self._xslt._c_style)
-            rclose = tree.xmlOutputBufferClose(c_buffer)
+            rclose = _closeOutputBuffer(c_buffer)
         doc.unlock_read()
 
         if writer is not None:
             writer._exc_context._raise_if_stored()
-        if r < 0 or rclose == -1:
+        if r < 0 or rclose != xmlerror.XML_ERR_OK:
             python.PyErr_SetFromErrno(IOError)  # raises IOError
 
     cdef _Document _get_result_doc(self):
