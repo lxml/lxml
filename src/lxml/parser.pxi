@@ -303,11 +303,11 @@ cdef class _ParserDictionaryContext:
         context = self._findThreadParserContext()
         context._implied_parser_contexts.append(parser_context)
 
-    cdef int popImpliedContext(self) except -1:
-        "Pop the current implied context object."
+    cdef _ParserContext popImpliedContext(self):
+        "Pop the current implied context object and return it."
         cdef _ParserDictionaryContext context
         context = self._findThreadParserContext()
-        context._implied_parser_contexts.pop()
+        return context._implied_parser_contexts.pop()
 
 cdef _ParserDictionaryContext __GLOBAL_PARSER_CONTEXT = _ParserDictionaryContext()
 __GLOBAL_PARSER_CONTEXT.initMainParserContext()

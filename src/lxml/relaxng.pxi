@@ -98,11 +98,9 @@ cdef class RelaxNG(_Validator):
             # libxml2 parses included and referenced schemas (and a schema file name) with
             # parser contexts of its own, so push an implied context to route their resolve
             # requests to the document's parser (the default parser for a file name), which
-            # also decides about network access
-            implied_context = (
-                doc._parser if doc is not None else __GLOBAL_PARSER_CONTEXT.getDefaultParser()
-            )._getParserContext()
-            __GLOBAL_PARSER_CONTEXT.pushImpliedContext(implied_context)
+            # also decides about network access.
+            __GLOBAL_PARSER_CONTEXT.pushImpliedContextFromParser(
+                doc._parser if doc is not None else __GLOBAL_PARSER_CONTEXT.getDefaultParser())
 
             # Need a cast here because older libxml2 releases do not use 'const' in the functype.
             relaxng.xmlRelaxNGSetParserStructuredErrors(
@@ -115,7 +113,7 @@ cdef class RelaxNG(_Validator):
                 _reset_resource_loader(old_resource_loader)
             _connectGenericErrorLog(None)
 
-            __GLOBAL_PARSER_CONTEXT.popImpliedContext()
+            implied_context = __GLOBAL_PARSER_CONTEXT.popImpliedContext()
         finally:
             relaxng.xmlRelaxNGFreeParserCtxt(parser_ctxt)
 

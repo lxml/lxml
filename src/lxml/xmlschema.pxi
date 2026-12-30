@@ -48,6 +48,7 @@ cdef class XMLSchema(_Validator):
 
         cdef xmlschema.xmlSchemaParserCtxt* parser_ctxt
         cdef xmlDoc* c_doc
+        cdef _ParserContext implied_context
 
         self._add_attribute_defaults = attribute_defaults
         _Validator.__init__(self)
@@ -85,7 +86,7 @@ cdef class XMLSchema(_Validator):
             # includes will cause libxml2 to create an internal
             # context for parsing, so push an implied context to route
             # resolve requests to the document's parser (the default parser
-            # for a file name), which also decides about network access
+            # for a file name), which also decides about network access.
             __GLOBAL_PARSER_CONTEXT.pushImpliedContextFromParser(
                 self._doc._parser if self._doc is not None
                 else __GLOBAL_PARSER_CONTEXT.getDefaultParser())
@@ -95,10 +96,13 @@ cdef class XMLSchema(_Validator):
                 self._c_schema = xmlschema.xmlSchemaParse(parser_ctxt)
                 _reset_resource_loader(old_resource_loader)
 
-            __GLOBAL_PARSER_CONTEXT.popImpliedContext()
+            implied_context = __GLOBAL_PARSER_CONTEXT.popImpliedContext()
 
         finally:
             xmlschema.xmlSchemaFreeParserCtxt(parser_ctxt)
+
+        # Raise the exception of a failed resolver here, not in the next run of the parser.
+        implied_context._raise_if_stored()
 
         if self._c_schema is NULL:
             raise XMLSchemaParseError(

@@ -116,17 +116,12 @@ Bugs fixed
   libxml2 2.14 and later.
   Patch by Pierre-Yves Le Borgne.
 
-* LP#1234114: ``XMLSchema()`` loaded imported and included schemas over the network although the
-  parser of the schema document forbade network access (``no_network=True``, the default), with
-  libxml2 versions that support HTTP (before 2.15).  For a schema file name, the default parser
-  decides now, as for file objects.
-  Patch by Pierre-Yves Le Borgne.
-
-* LP#1234114: ``RelaxNG()`` loaded included and referenced schemas (``include``, ``externalRef``)
-  without the resolvers of the parser of the schema document, and over the network although that
-  parser forbade network access (``no_network=True``, the default), with libxml2 versions that
-  support HTTP (before 2.15).  For a schema file name, the default parser decides, as for file
-  objects.
+* LP#1234114: ``XMLSchema()`` and ``RelaxNG()`` loaded imported, included and referenced schemas
+  over the network although the parser of the schema document forbade network access
+  (``no_network=True``, the default), with libxml2 versions that support HTTP (before 2.15).
+  ``RelaxNG()`` also did not use the resolvers of that parser for them, and the exception of
+  a failed resolver came up in the next parse with that parser instead of in ``XMLSchema()``.
+  For a schema file name, the default parser decides now, as for file objects.
   Patch by Pierre-Yves Le Borgne.
 
 * LP#2175572: ``DTD.validate()`` modified the validated document (its ID tables) while holding
