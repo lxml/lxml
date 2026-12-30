@@ -2,7 +2,7 @@
 lxml changelog
 ==============
 
-7.0.0b2 (2026-??-??)
+7.0.0b2 (2027-??-??)
 ====================
 
 Features added
@@ -92,13 +92,8 @@ Bugs fixed
   concurrent calls of ``XMLID()``, could also crash.
   Patch by Pierre-Yves Le Borgne.
 
-* LP#2175570: ``Element.xpath()`` and ``XPathEvaluator(element)`` deadlocked since lxml 7.0a1
-  when a global extension function (``FunctionNamespace``) modified the tree.
-  Patch by Pierre-Yves Le Borgne.
-
-* LP#2175571: Moving elements to another document could deadlock since lxml 7.0a1
-  when another thread released its last references to elements in the moved subtree.
-  Patch by Pierre-Yves Le Borgne.
+* LP#2175570, LP#2175571, GH#702: Several deadlocks in lxml 7.0 alpha were resolved.
+  Patches by Pierre-Yves Le Borgne.
 
 * LP#2011542: A processing instruction after the root element crashed ``lxml.sax.ElementTreeContentHandler``
   with ``IndexError``.  It is now kept as following sibling.
@@ -205,6 +200,9 @@ Bugs fixed
 
 * GH#652: Some C compiler warnings about undefined behaviour were resolved.
   Patch by Mike Kruskal.
+
+* GH#691: A C compiler warning about ``Py_UNICODE`` usage in Python 3.13+ was resolved.
+  Patch by Pierre-Yves Le Borgne.
 
 * GH#554, GH#610, GH#612, GH#625, LP#1710409: Some test portability issues were resolved.
   Patches by Pierre-Louis Peeters and Pierre-Yves Le Borgne.
