@@ -4911,14 +4911,18 @@ class ETreeOnlyTestCase(HelperTestCase):
 
     def test_doctype_external_id_with_gt_in_html_output(self):
         etree = self.etree
-        for doctype in (b'<!DOCTYPE root SYSTEM "x><script>1</script>">',
-                        b'<!DOCTYPE root PUBLIC "pub" "x><script>1</script>">'):
+        for doctype, html_doctype in (
+                (b'<!DOCTYPE root SYSTEM "x><script>1</script>">',
+                 b'<!DOCTYPE root>'),
+                (b'<!DOCTYPE root PUBLIC "pub" "x><script>1</script>">',
+                 b'<!DOCTYPE root PUBLIC "pub">')):
             tree = etree.parse(BytesIO(doctype + b'\n<root/>'))
             self.assertEqual('x><script>1</script>', tree.docinfo.system_url)
             # XML keeps it and reparses it as the same identifier.
             self.assertEqual(doctype + b'\n<root/>', etree.tostring(tree))
-            # An HTML declaration cannot hold it, so it is left out.
-            self.assertEqual(b'<!DOCTYPE root>\n<root></root>',
+            # An HTML declaration cannot hold it, so only that identifier
+            # is left out.
+            self.assertEqual(html_doctype + b'\n<root></root>',
                              etree.tostring(tree, method='html'))
 
     def test_xml_base(self):
