@@ -511,11 +511,11 @@ class HtmlMixin:
                     ## doesn't have a valuetype="ref" (which seems to be the norm)
                     ## http://www.w3.org/TR/html401/struct/objects.html#adef-valuetype
                     yield (el, 'value', el.get('value'), 0)
-            elif tag == 'style' and el.text:
+            elif tag == 'style' and (text_content := el.text):
                 urls = [
                     # (start_pos, url)
                     _unquote_match(match.group(1), match.start(1))[::-1]
-                    for matches in (_iter_css_urls(el.text), _iter_css_imports(el.text))
+                    for matches in (_iter_css_urls(text_content), _iter_css_imports(text_content))
                     for match in matches
                     ]
                 if urls:
