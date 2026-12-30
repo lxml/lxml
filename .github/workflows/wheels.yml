@@ -200,15 +200,6 @@ jobs:
           CIBW_MANYLINUX_i686_IMAGE: manylinux2014
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux2014
           CIBW_MANYLINUX_AARCH64_IMAGE: manylinux2014
-          CIBW_ENVIRONMENT: >
-            CCACHE_READONLY=1
-            PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
-            CFLAGS="-O3 -g1 -pipe -fPIC -flto -DNDEBUG"
-            LDFLAGS="-fPIC -flto"
-            AR="gcc-ar"
-            NM="gcc-nm"
-            RANLIB="gcc-ranlib"
-          CIBW_ENVIRONMENT_PASS_LINUX: LXML_CSTD  ZLIB_VERSION  LIBICONV_VERSION  LIBXML2_VERSION  LIBXSLT_VERSION  STATIC_DEPS
         with:
           only: ${{ matrix.only }}
 
