@@ -122,9 +122,9 @@ arbitrary XML driven APIs on top of lxml.  lxml.etree also has a
 `C-level API`_ that can be used to efficiently extend lxml.etree in
 external C modules, including fast custom element class support.
 
-.. _ElementTree:  http://effbot.org/zone/element-index.htm
-.. _`ElementTree API`:  http://effbot.org/zone/element-index.htm#documentation
-.. _cElementTree: http://effbot.org/zone/celementtree.htm
+.. _ElementTree:  https://web.archive.org/web/20200703191710/http://www.effbot.org/zone/element-index.htm
+.. _`ElementTree API`:  https://web.archive.org/web/20200703191710/http://www.effbot.org/zone/element-index.htm#documentation
+.. _cElementTree: https://web.archive.org/web/20200629010246/http://effbot.org/zone/celementtree.htm
 
 .. _`tutorial for ElementTree`: https://web.archive.org/web/20200720191942/http://effbot.org:80/zone/element.htm
 .. _`lxml.etree tutorial for XML processing`: tutorial.html

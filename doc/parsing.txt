@@ -345,7 +345,7 @@ original encoding.  Since lxml 3.5, the doctype references are mutable.
 The target parser interface
 ===========================
 
-.. _`As in ElementTree`: http://effbot.org/elementtree/elementtree-xmlparser.htm
+.. _`As in ElementTree`: https://web.archive.org/web/20200220112845/http://effbot.org/elementtree/elementtree-xmlparser.htm
 
 `As in ElementTree`_, and similar to a SAX event handler, you can pass
 a target object to the parser:
@@ -465,7 +465,7 @@ time: the ``parse()`` or ``XML()`` functions, and the feed parser
 interface.  Both are independent and will not conflict (except if used
 in conjunction with a parser target object as described above).
 
-.. _`ElementTree parsers`: http://effbot.org/elementtree/elementtree-xmlparser.htm
+.. _`ElementTree parsers`: https://web.archive.org/web/20200220112845/http://effbot.org/elementtree/elementtree-xmlparser.htm
 
 To start parsing with a feed parser, just call its ``feed()`` method
 to feed it some data.

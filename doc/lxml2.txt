@@ -165,7 +165,7 @@ The parsers also received some major enhancements:
 
 .. _`E factory`: objectify.html#tree-generation-with-the-e-factory
 .. _`find the Element that carries it`: tutorial.html#using-xpath-to-find-text
-.. _`TreeBuilder interface`: http://effbot.org/elementtree/elementtree-treebuilder.htm
+.. _`TreeBuilder interface`: https://web.archive.org/web/20200220202210/http://effbot.org/elementtree/elementtree-treebuilder.htm
 
 
 Deprecation
