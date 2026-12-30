@@ -5,7 +5,8 @@ Test cases related to XML Schema parsing and validation
 
 import unittest
 
-from .common_imports import etree, BytesIO, HelperTestCase, fileInTestDir, make_doctest, SimpleFSPath
+from .common_imports import (
+    etree, BytesIO, HelperTestCase, fileInTestDir, make_doctest, SimpleFSPath, tmpfile, write_to_file)
 
 
 class ETreeXMLSchemaTestCase(HelperTestCase):
@@ -138,6 +139,67 @@ class ETreeXMLSchemaTestCase(HelperTestCase):
 
         self.assertRaises(etree.XMLSyntaxError,
                           self.parse, '<a><c></c></a>', parser=parser)
+
+    def _make_schema_for_error_positions(self):
+        return etree.XMLSchema(self.parse('''
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <xsd:element name="a" type="AType"/>
+  <xsd:complexType name="AType">
+    <xsd:sequence>
+      <xsd:element name="b" type="xsd:int" maxOccurs="unbounded" />
+    </xsd:sequence>
+  </xsd:complexType>
+</xsd:schema>
+'''))
+
+    def test_xmlschema_parse_error_line(self):
+        schema = self._make_schema_for_error_positions()
+        for xml, line in [
+            ('<a>\n<b>1</b>\n<c/>\n</a>', 3),    # unexpected start tag
+            ('<a>\n<b>1</b>\n<b>x</b>\n</a>', 3),  # invalid content
+            ('<a>\n\n</a>', 3),                  # missing child, found at the end tag
+            ('<a\n x="1">\n<b>1</b>\n</a>', 2),   # unexpected attribute
+            ('<!DOCTYPE a [<!ENTITY e "<c/>">]>\n<a>\n<b>1</b>\n&e;\n</a>', 4),  # inside of an entity
+        ]:
+            with self.subTest(xml=xml):
+                parser = etree.XMLParser(schema=schema)
+                with self.assertRaises(etree.XMLSyntaxError) as caught:
+                    etree.fromstring(xml, parser)
+                self.assertEqual(line, caught.exception.lineno)
+                self.assertIn(f", line {line}", str(caught.exception))
+
+    def test_xmlschema_parse_error_log_lines(self):
+        schema = self._make_schema_for_error_positions()
+        parser = etree.XMLParser(schema=schema)
+        for _ in range(2):  # reuse the parser
+            self.assertRaises(
+                etree.XMLSyntaxError,
+                etree.fromstring, '<a>\n<b>x</b>\n<b>1</b>\n<b>y</b>\n</a>', parser)
+            self.assertEqual({2, 4}, {error.line for error in parser.error_log})
+
+    def test_xmlschema_parse_error_file_position(self):
+        schema = self._make_schema_for_error_positions()
+        with tmpfile(suffix='.xml') as filename:
+            write_to_file(filename, '<a>\n<b>1</b>\n<c/>\n</a>')
+            parser = etree.XMLParser(schema=schema)
+            for parse in (
+                lambda: etree.parse(filename, parser),
+                lambda: list(etree.iterparse(filename, schema=schema)),
+            ):
+                with self.assertRaises(etree.XMLSyntaxError) as caught:
+                    parse()
+                self.assertEqual(3, caught.exception.lineno)
+                self.assertEqual(filename, caught.exception.filename)
+
+    def test_xmlschema_feed_parser_error_line(self):
+        schema = self._make_schema_for_error_positions()
+        parser = etree.XMLParser(schema=schema)
+        for _ in range(2):  # reuse the parser
+            with self.assertRaises(etree.XMLSyntaxError) as caught:
+                for data in ('<a>\n<b>1', '</b>\n', '<c/>\n', '</a>'):
+                    parser.feed(data)
+                parser.close()
+            self.assertEqual(3, caught.exception.lineno)
 
     def test_xmlschema_parse_default_attributes(self):
         # does not work as of libxml2 2.7.3

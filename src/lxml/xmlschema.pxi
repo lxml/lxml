@@ -184,6 +184,28 @@ cdef xmlparser.xmlExternalEntityLoader _register_xmlschema_resource_loader(xmlsc
     return NULL
 
 
+cdef int _locateParserInput(void* ctxt, const char** c_filename, unsigned long* c_line) noexcept nogil:
+    """
+    Callback function that provides the position of validation errors during parsing,
+    where libxml2 has no tree node to take it from.
+    """
+    # libxml2 ignores the return value, so always set the results.
+    c_filename[0] = NULL
+    c_line[0] = 0
+
+    c_ctxt = <xmlparser.xmlParserCtxt*> ctxt
+    parser_input = c_ctxt.input
+    if parser_input is not NULL and parser_input.filename is NULL and c_ctxt.inputNr > 1:
+        # Report the position of the entity reference, not the one inside of the entity.
+        parser_input = c_ctxt.inputTab[c_ctxt.inputNr - 2]
+    if parser_input is NULL:
+        return -1
+
+    c_filename[0] = parser_input.filename
+    c_line[0] = parser_input.line
+    return 0
+
+
 @cython.final
 @cython.internal
 cdef class _ParserSchemaValidationContext:
@@ -227,6 +249,8 @@ cdef class _ParserSchemaValidationContext:
             # Need a cast here because older libxml2 releases do not use 'const' in the functype.
             xmlschema.xmlSchemaSetValidStructuredErrors(
                 self._valid_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>error_log)
+        xmlschema.xmlSchemaValidateSetLocator(
+            self._valid_ctxt, _locateParserInput, <void*>c_ctxt)
         self._sax_plug = xmlschema.xmlSchemaSAXPlug(
             self._valid_ctxt, &c_ctxt.sax, &c_ctxt.userData)
 
@@ -237,6 +261,7 @@ cdef class _ParserSchemaValidationContext:
         if self._valid_ctxt is not NULL:
             xmlschema.xmlSchemaSetValidStructuredErrors(
                 self._valid_ctxt, NULL, NULL)
+            xmlschema.xmlSchemaValidateSetLocator(self._valid_ctxt, NULL, NULL)
 
     cdef bint isvalid(self) noexcept:
         if self._valid_ctxt is NULL:
