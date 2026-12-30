@@ -221,6 +221,9 @@ Bugs fixed
 Other changes
 -------------
 
+* GH#718: ``XSLT()`` no longer lets stylesheets write files by default.  Pass ``access_control=None`` to allow it.
+  Patch by Ievgen Bondarenko.
+
 * GH#563: ``lxml.html.tostring()`` no longer removes ``<meta http-equiv="Content-Type">``
   tags from its output, and the ``include_meta_content_type`` option is deprecated and
   ignored.  The removal ran a regular expression over the serialised result, which also
