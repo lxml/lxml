@@ -17,6 +17,9 @@ cdef extern from "libxml/xmlschemas.h" nogil:
     ctypedef enum xmlSchemaValidOption:
         XML_SCHEMA_VAL_VC_I_CREATE = 1
 
+    ctypedef int (*xmlSchemaValidityLocatorFunc)(
+        void* ctx, const char** file, unsigned long* line) noexcept
+
     cdef void xmlSchemaSetResourceLoader(xmlSchemaParserCtxt* ctxt,
         xmlResourceLoader loader, void *ctx)
     cdef void xmlSchemaSetParserStructuredErrors(xmlSchemaParserCtxt* ctxt,
@@ -25,6 +28,8 @@ cdef extern from "libxml/xmlschemas.h" nogil:
     cdef xmlSchemaValidCtxt* xmlSchemaNewValidCtxt(xmlSchema* schema) nogil
     cdef void xmlSchemaSetValidStructuredErrors(xmlSchemaValidCtxt* ctxt,
         xmlStructuredErrorFunc serror, void *ctx)
+    cdef void xmlSchemaValidateSetLocator(xmlSchemaValidCtxt* ctxt,
+        xmlSchemaValidityLocatorFunc f, void *ctx)
 
     cdef int xmlSchemaValidateDoc(xmlSchemaValidCtxt* ctxt, xmlDoc* doc) nogil
     cdef xmlSchema* xmlSchemaParse(xmlSchemaParserCtxt* ctxt) nogil
