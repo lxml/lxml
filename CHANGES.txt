@@ -12,7 +12,14 @@ Features added
 
 * GH#541, GH#556: The API now validates the target name of processing instructions, the name of entities
   and the tag name passed into ``xmlfile.element()``.
-  Patches by Nayana-Naik73.
+  Patches by Nayana Naik.
+
+* GH#655: Assigning to ``docinfo.system_url`` rejects a system identifier containing ``>`` now,
+  as ``docinfo.public_id`` already did for a public identifier.  An HTML parser ends the DOCTYPE
+  declaration at that character, also inside the quoted identifier, so the rest of it became
+  markup in HTML output.  A parsed identifier containing ``>`` is left out of the declaration
+  when serialising as HTML.
+  Patch by Nayana Naik.
 
 * GH#553: Deallocating temporarily used element proxy objects is faster in many tree traversal scenarios.
   Patches by Pierre-Louis Peeters.
@@ -44,6 +51,11 @@ Features added
   Patch by Patrick Hintermayer.
 
 * formfill is slightly faster.
+
+* GH#717: lxml.html's ``iterlinks()``, and therefore ``rewrite_links()``, ``make_links_absolute()`` and
+  ``resolve_base_href()``, now find CSS ``@import`` URLs that are single-quoted, written with
+  no space or more than one space after the at-keyword, or spelled with an upper case at-keyword.
+  Patch by Anaya Williams.
 
 * LP#2175797: In free-threaded Python, modifying a document while other threads read it
   is much faster.  Each hand-off of the document lock between readers and writers waited
@@ -110,7 +122,7 @@ Bugs fixed
   had already resolved them.  Text and attribute values that contained an escaped reference
   lost one level of escaping, and inside ``<style>`` and ``<script>``, where references are not
   references, the decoded text was serialised unescaped and could inject markup.
-  Patches by Nayana-Naik73.
+  Patches by Nayana Naik.
 
 * Parsing from a file path in the soupparser did not close the file it opened.
 
@@ -134,7 +146,7 @@ Bugs fixed
 
 * GH#541: Tag and attribute names passed into ``xmlfile.element()`` and ``htmlfile.element()``
   were not validated and could inject arbitrary markup into the output.
-  Patches by Nayana-Naik73.
+  Patches by Nayana Naik.
 
 * LP#2165904: Content of PIs and comments set through their ``.text`` property was not validated.
 
@@ -208,7 +220,7 @@ Other changes
   writes it unescaped, and then deleted everything up to the next ``>``.  It also never
   touched the HTML5 ``<meta charset="...">`` equivalent.  Encoding declarations should be
   set or removed in the tree before serialising instead.
-  Patch by Nayana-Naik73.
+  Patch by Nayana Naik.
 
 * GH#539: The build on Windows now uses vcpkg.
   Patch by Kagami Sascha Rosylight.
@@ -405,7 +417,7 @@ Bugs fixed
   Issue found by Claude and Ada Logics.
 
 * GH#550: The output of ``htmldiff()`` could contain unescaped links, allowing for content injection.
-  Patch by Nayana-Naik73.
+  Patch by Nayana Naik.
 
 * LP#2011542: A processing instruction after the root element crashed ``lxml.sax.ElementTreeContentHandler``
   with ``IndexError``.  It is now kept as following sibling.
