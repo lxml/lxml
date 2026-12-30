@@ -2239,6 +2239,16 @@ class ETreeOnlyTestCase(HelperTestCase):
             else:
                 self.assertNotIn("EVIL_LOCAL_FILE_CONTENT", self.etree.tostring(root, encoding="unicode"))
 
+    def test_entity_parse_internal_parameter_entity(self):
+        # LP#2175636
+        xml = b'''<!DOCTYPE root [
+            <!ENTITY % decl "<!ENTITY text 'internal'>">
+            %decl;
+        ]><root>&text;</root>'''
+
+        root = self.etree.fromstring(xml)
+        self.assertEqual('internal', root.text)
+
     def test_entity_restructure(self):
         xml = b'''<!DOCTYPE root [ <!ENTITY nbsp "&#160;"> ]>
             <root>

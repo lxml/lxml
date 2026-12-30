@@ -295,6 +295,7 @@ cdef extern from "libxml/parser.h" nogil:
     cdef void xmlSetExternalEntityLoader(xmlExternalEntityLoader f)
 
     cdef xmlEntity* xmlSAX2GetEntity(void* ctxt, const_xmlChar* name) noexcept
+    cdef xmlEntity* xmlSAX2GetParameterEntity(void* ctxt, const_xmlChar* name) noexcept
 
 # DTDs:
 

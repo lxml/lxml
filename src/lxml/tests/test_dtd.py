@@ -265,6 +265,46 @@ class ETreeDtdTestCase(HelperTestCase):
             ["valueB", "valueA"],
             attributes)
 
+    def test_parser_dtd_parameter_entities(self):
+        # LP#2175636
+        class DTDResolver(etree.Resolver):
+            def resolve(self, url, id, context):
+                return self.resolve_string('''
+                    <!ENTITY % id "id ID #IMPLIED">
+                    <!ENTITY % text "(#PCDATA|b)*">
+                    <!ELEMENT a %text;>
+                    <!ELEMENT b %text;>
+                    <!ATTLIST b %id;>
+                    ''', context)
+
+        for option in ('load_dtd', 'dtd_validation', 'attribute_defaults'):
+            parser = etree.XMLParser(**{option: True})
+            parser.resolvers.add(DTDResolver())
+            root = etree.fromstring(
+                b'<!DOCTYPE a SYSTEM "a.dtd"><a><b id="x">text</b></a>', parser)
+            self.assertEqual('text', root.findtext('b'))
+
+    def test_parser_dtd_external_parameter_entity(self):
+        urls = []
+
+        class DTDResolver(etree.Resolver):
+            def resolve(self, url, id, context):
+                urls.append(url)
+                return self.resolve_string('''
+                    <!ENTITY % decl "<!ENTITY &#37; external SYSTEM 'external.ent'>">
+                    %decl;
+                    %external;
+                    <!ELEMENT a ANY>
+                    ''', context)
+
+        parser = etree.XMLParser(load_dtd=True)
+        parser.resolvers.add(DTDResolver())
+        try:
+            etree.fromstring(b'<!DOCTYPE a SYSTEM "a.dtd"><a/>', parser)
+        except etree.XMLSyntaxError:
+            pass  # not an error in all libxml2 versions
+        self.assertEqual(['a.dtd'], urls)
+
     def test_dtd_attrs(self):
         dtd = etree.DTD(fileUrlInTestDir("test.dtd"))
 
