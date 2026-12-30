@@ -842,6 +842,35 @@ class ETreeOnlyTestCase(HelperTestCase):
         tree2 = copy.deepcopy(tree1)
         self.assertEqual(xml, tostring(tree2))
 
+    def test_deepcopy_elementtree_trailing_siblings(self):
+        XML = self.etree.XML
+        tostring = self.etree.tostring
+        xml = b'<?a?><!--b--><test/><?c?><!--d--><?e?>'
+        tree1 = self.etree.ElementTree(XML(xml))
+        self.assertEqual(xml, tostring(tree1))
+
+        tree2 = copy.deepcopy(tree1)
+        self.assertEqual(xml, tostring(tree2))
+
+    def test_deepcopy_elementtree_dtd_after_xslt(self):
+        # An XSLT transformation unlinks the DTD of its input document from the
+        # children of the document, which keeps it as its internal subset.
+        XML = self.etree.XML
+        tostring = self.etree.tostring
+        tree1 = self.etree.ElementTree(XML(
+            b'<!-- comment --><!DOCTYPE test [\n<!ENTITY entity "tasty">\n]>\n<test/>'))
+        transform = self.etree.XSLT(XML(b'''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template match="/"><out/></xsl:template>
+</xsl:stylesheet>'''))
+        transform(tree1)
+        self.assertEqual(b'<!DOCTYPE test [\n<!ENTITY entity "tasty">\n]>\n<!-- comment --><test/>',
+                         tostring(tree1))
+
+        tree2 = copy.deepcopy(tree1)
+        self.assertEqual(tostring(tree1), tostring(tree2))
+        self.assertEqual('<!DOCTYPE test>', tree2.docinfo.doctype)
+
     def test_parse_remove_comments(self):
         fromstring = self.etree.fromstring
         tostring = self.etree.tostring
