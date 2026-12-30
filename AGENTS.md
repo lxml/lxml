@@ -162,10 +162,11 @@ that separately describes the previous status and explains why it was problemati
   unless the following PR discussion explicitly asks you to.
 - If the proposed change may affect the performance of the generated code, provide timing information for
   relevant Python source code. Provide instruction counts in addition to timings, if possible.
-- If the change is visible to lxml users, add a separate changelog paragraph into the PR description.
-  Do not add a changelog entry to `CHANGES.rst` to avoid merge conflicts.
+- If the change is visible to users of lxml, add a separate changelog paragraph into the PR description.
+  Do not add a changelog entry to `CHANGES.txt` to avoid merge conflicts.
 
-  Example changelog entry, crediting the contributor name "Alvin Contributor"
+  Example changelog entry in RestructuredText format,
+  crediting the contributor name "Alvin Contributor"
   and linking to an existing Launchpad tracker ticket (`LP#…`), if available,
   and the Github PR number (`GH#…`) itself (after creation):
 
