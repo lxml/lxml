@@ -76,6 +76,15 @@ class ETreeOnlyTestCase(HelperTestCase):
         self.assertTrue(etree.LIBXML_COMPILED_FEATURES)
         self.assertIn("xpath", etree.LIBXML_COMPILED_FEATURES)
 
+    def test_iconv_compiled_version(self):
+        try:
+            import ctypes
+            # GNU libiconv exports its version, also when it is linked in statically.
+            version = ctypes.c_int.in_dll(ctypes.CDLL(etree.__file__), "_libiconv_version").value
+        except (ImportError, ValueError):
+            self.skipTest("GNU libiconv is not used, or does not export its version")
+        self.assertEqual((version >> 8, version & 0xFF), etree.ICONV_COMPILED_VERSION)
+
     def test_c_api(self):
         if hasattr(self.etree, '__pyx_capi__'):
             # newer Pyrex compatible C-API

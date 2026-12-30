@@ -309,6 +309,12 @@ cdef extern from *:
     #else
       #define __lxml_zlib_version 0
     #endif
+    /* The header files of libxml2 2.14+ do not include iconv.h any more. */
+    #if defined(LIBXML_ICONV_ENABLED) && defined(__has_include)
+      #if __has_include(<iconv.h>)
+        #include <iconv.h>
+      #endif
+    #endif
     #ifdef _LIBICONV_VERSION
       #define __lxml_iconv_version (_LIBICONV_VERSION << 8)
     #else
