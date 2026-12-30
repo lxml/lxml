@@ -353,9 +353,16 @@ cdef void _writeDtdToBuffer(tree.xmlOutputBuffer* c_buffer,
 
     cdef const_xmlChar* public_id = c_dtd.ExternalID
     cdef const_xmlChar* sys_url = c_dtd.SystemID
-    if public_id and public_id[0] == b'\0':
+    cdef bint html_output = c_method == OUTPUT_METHOD_HTML
+    # An HTML parser ends the declaration at the first '>', also inside the
+    # quoted identifier, so the rest of it would become document content.
+    # Identifiers set through DocInfo reject '>', but a parsed document can
+    # carry one, and an HTML declaration cannot hold it at all.
+    if public_id and (public_id[0] == b'\0' or (
+            html_output and cstring_h.strchr(<const char*> public_id, b'>'))):
         public_id = NULL
-    if sys_url and sys_url[0] == b'\0':
+    if sys_url and (sys_url[0] == b'\0' or (
+            html_output and cstring_h.strchr(<const char*> sys_url, b'>'))):
         sys_url = NULL
 
     if public_id:

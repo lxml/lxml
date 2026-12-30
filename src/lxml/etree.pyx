@@ -873,6 +873,10 @@ cdef class DocInfo:
                 if b"'" in bvalue and b'"' in bvalue:
                     raise ValueError(
                         'System URL may not contain both single (\') and double quotes (").')
+                if b'>' in bvalue:
+                    # An HTML parser ends the DOCTYPE declaration there, also
+                    # inside the quoted identifier.
+                    raise ValueError("Invalid character '>' in system_url.")
                 c_value = tree.xmlStrdup(_xcstr(bvalue))
                 if not c_value:
                     raise MemoryError()
