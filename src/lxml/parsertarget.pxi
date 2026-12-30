@@ -137,6 +137,16 @@ cdef class _TargetParserContext(_SaxParserContext):
         context._setTarget(self._python_target)
         return context
 
+    @cython.final
+    cdef object _closeTarget(self):
+        # The target runs Python code, which may wait for other threads that use the names dict.
+        cdef bint paused = self._dict.pause_owned()
+        try:
+            return self._python_target.close()
+        finally:
+            if paused:
+                self._dict.lock_owned()
+
     cdef void _cleanupTargetParserContext(self, xmlDoc* result) noexcept:
         if self._c_ctxt.myDoc is not NULL:
             if self._c_ctxt.myDoc is not result and \
@@ -156,9 +166,9 @@ cdef class _TargetParserContext(_SaxParserContext):
             if not self._c_ctxt.wellFormed and not recover:
                 _raiseParseError(self._c_ctxt, filename, self._error_log)
         except:
-            self._python_target.close()
+            self._closeTarget()
             raise
-        return self._python_target.close()
+        return self._closeTarget()
 
     cdef xmlDoc* _handleParseResultDoc(self, _BaseParser parser,
                                        xmlDoc* result, filename) except NULL:
@@ -173,7 +183,7 @@ cdef class _TargetParserContext(_SaxParserContext):
             if not self._c_ctxt.wellFormed and not recover:
                 _raiseParseError(self._c_ctxt, filename, self._error_log)
         except:
-            self._python_target.close()
+            self._closeTarget()
             raise
-        parse_result = self._python_target.close()
+        parse_result = self._closeTarget()
         raise _TargetParserResult(parse_result)
