@@ -114,7 +114,7 @@ class LXMLOutputChecker(doctest.OutputChecker):
         elif PARSE_XML & optionflags:
             parser = self._etree.XML
         elif (want.strip().lower().startswith('<html')
-              and got.strip().startswith('<html')):
+              and got.strip().lower().startswith('<html')):
             parser = html_fromstring
         elif (self._looks_like_markup(want)
               and self._looks_like_markup(got)):
