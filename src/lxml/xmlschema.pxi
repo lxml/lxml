@@ -169,7 +169,7 @@ cdef class XMLSchema(_Validator):
             finally:
                 _unlockDictOwned(names_dict)
             if not is_root:
-                _treeLogPaths(error_log, c_node)
+                _rebaseTreeLogPaths(error_log, c_node)
                 for entry in error_log:
                     self._error_log.receive(entry)
                 if error_log.last_error is not None:

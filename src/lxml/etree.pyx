@@ -3252,7 +3252,7 @@ cdef str _subtreePath(str root_path, str path):
     return '/' + step + path[len(root_path):]
 
 
-cdef int _treeLogPaths(_ListErrorLog error_log, xmlNode* c_root) except -1:
+cdef int _rebaseTreeLogPaths(_ListErrorLog error_log, xmlNode* c_root) except -1:
     """Change the paths in the entries of 'error_log', which were found below (or at) the
     element 'c_root', to their paths in the tree whose root element is 'c_root', as they
     were when the validation used it as the root of a temporary document.
