@@ -655,6 +655,37 @@ class ThreadingTestCase(HelperTestCase):
         self.assertIs(items['first'][0], items['second'][0])
         self.assertIs(items['first'][0], ids.items()[0])
 
+    def test_concurrent_attributes_while_schema_validates(self):
+        # XML Schema validation with attribute_defaults inserts the default attributes
+        # into the validated document.  Readers in other threads must not see the
+        # attribute list of an element change while they walk it.
+        attribute_count = 60
+        schema = self.etree.XMLSchema(self.etree.XML(
+            '<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema">'
+            '<xsd:element name="root" type="RootType"/>'
+            '<xsd:complexType name="RootType">'
+            + ''.join(f'<xsd:attribute name="a{k}" type="xsd:string" default="v{k}"/>'
+                      for k in range(attribute_count))
+            + '</xsd:complexType>'
+            '</xsd:schema>'), attribute_defaults=True)
+        root = self.etree.XML('<root/>')
+        tree = root.getroottree()
+        defaults = [(f'a{k}', f'v{k}') for k in range(attribute_count)]
+        serialised = [b'<root/>', self.etree.tostring(self.etree.XML(
+            '<root ' + ' '.join(f'a{k}="v{k}"' for k in range(attribute_count)) + '/>'))]
+
+        def revalidate():
+            for _ in range(300):
+                root.attrib.clear()
+                self.assertTrue(schema(tree))
+
+        def read_attributes():
+            for _ in range(2000):
+                self.assertIn(root.items(), ([], defaults))
+                self.assertIn(self.etree.tostring(root), serialised)
+
+        self._run_threads(5, read_attributes, main_func=revalidate)
+
     def test_concurrent_proxies(self):
         XML = self.etree.XML
         root = XML(b'<root><a>A</a><b xmlns="test">B</b><c/></root>')

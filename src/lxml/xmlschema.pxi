@@ -133,7 +133,9 @@ cdef class XMLSchema(_Validator):
         if valid_ctxt is NULL:
             raise MemoryError()
 
-        doc.lock_fakedoc()
+        # Validation modifies the document: it registers xsd:ID values in the ID table
+        # and, with attribute_defaults, inserts the default attributes.
+        doc.lock_write()
         try:
             if self._add_attribute_defaults:
                 xmlschema.xmlSchemaSetValidOptions(
@@ -154,7 +156,7 @@ cdef class XMLSchema(_Validator):
             finally:
                 _unlockDictOwned(names_dict)
         finally:
-            doc.unlock_fakedoc()
+            doc.unlock_write()
             xmlschema.xmlSchemaFreeValidCtxt(valid_ctxt)
 
         if ret == -1:

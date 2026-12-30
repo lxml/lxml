@@ -135,7 +135,8 @@ cdef class RelaxNG(_Validator):
         if valid_ctxt is NULL:
             raise MemoryError()
 
-        doc.lock_fakedoc()
+        # Validation modifies the document: it registers ID values in its ID table.
+        doc.lock_write()
         try:
             self._error_log.clear()
             # Need a cast here because older libxml2 releases do not use 'const' in the functype.
@@ -152,7 +153,7 @@ cdef class RelaxNG(_Validator):
             finally:
                 _unlockDictOwned(names_dict)
         finally:
-            doc.unlock_fakedoc()
+            doc.unlock_write()
             _connectGenericErrorLog(None)
             relaxng.xmlRelaxNGFreeValidCtxt(valid_ctxt)
 
