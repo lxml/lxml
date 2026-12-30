@@ -498,6 +498,46 @@ class ETreeXMLSchemaResolversTestCase(HelperTestCase):
         schema_doc = etree.parse(self.resolver_schema_int, parser = parser)
         schema = etree.XMLSchema(schema_doc)
 
+    def test_xmlschema_resolver_exception(self):
+        # The exception of a resolver that fails for an import or include comes from
+        # XMLSchema(), not from the next parse with the parser of the schema document.
+        class failing_resolver(etree.Resolver):
+            def resolve(self, url, id, context):
+                raise ValueError("cannot resolve " + url)
+
+        parser = etree.XMLParser()
+        parser.resolvers.add(failing_resolver())
+        for schema_xml in [
+                b'<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema">'
+                b'<xsd:import namespace="http://codespeak.net/lxml/test/external"'
+                b' schemaLocation="XXX.xsd"/></xsd:schema>',
+                b'<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema">'
+                b'<xsd:include schemaLocation="XXX.xsd"/></xsd:schema>',
+                ]:
+            schema_doc = etree.fromstring(schema_xml, parser)
+            self.assertRaisesRegex(ValueError, "XXX.xsd", etree.XMLSchema, schema_doc)
+            self.assertEqual('ok', etree.fromstring('<ok/>', parser).tag)
+
+    def test_xmlschema_file_resolver_exception(self):
+        # For a schema file name, the resolvers of the default parser load the imports,
+        # and the exception of a failing one comes from XMLSchema().
+        class failing_resolver(etree.Resolver):
+            def resolve(self, url, id, context):
+                if url.endswith('test_inc.xsd'):
+                    raise ValueError("cannot resolve " + url)
+                return None
+
+        resolver = failing_resolver()
+        default_resolvers = etree.get_default_parser().resolvers
+        default_resolvers.add(resolver)
+        try:
+            self.assertRaisesRegex(
+                ValueError, "test_inc.xsd",
+                etree.XMLSchema, file=fileInTestDir('test_import.xsd'))
+        finally:
+            default_resolvers.remove(resolver)
+        self.assertEqual('ok', etree.fromstring('<ok/>').tag)
+
 
 def test_suite():
     suite = unittest.TestSuite()
