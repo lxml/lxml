@@ -269,6 +269,22 @@ jobs:
             libs/*.zip
           key: libs-${{ runner.os }}-${{ contains(matrix.only, 'win32') && 'i686' || '' }}-${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}-${{ env.LIBICONV_VERSION }}-${{ env.ZLIB_VERSION }}
 
+      - name: Runner image version
+        id: image
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      - name: Cache [vcpkg]
+        # vcpkg builds the Windows libraries in every job, libiconv alone for 5 (x64) to 15 (arm64)
+        # minutes.  Its binary cache keeps the built packages.  A new runner image (compiler) or a
+        # change of vcpkg.json starts a new cache.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.os == 'Windows'
+        with:
+          path: ~/AppData/Local/vcpkg/archives
+          key: vcpkg-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ hashFiles('vcpkg.json') }}
+
       - name: Run CI
         continue-on-error: ${{ matrix.allowed_failure || false }}
         env: ${{ matrix.env }}
