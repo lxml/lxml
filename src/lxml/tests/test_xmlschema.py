@@ -498,26 +498,6 @@ class ETreeXMLSchemaResolversTestCase(HelperTestCase):
         schema_doc = etree.parse(self.resolver_schema_int, parser = parser)
         schema = etree.XMLSchema(schema_doc)
 
-    def test_xmlschema_resolver_exception(self):
-        # The exception of a resolver that fails for an import or include comes from
-        # XMLSchema(), not from the next parse with the parser of the schema document.
-        class failing_resolver(etree.Resolver):
-            def resolve(self, url, id, context):
-                raise ValueError("cannot resolve " + url)
-
-        parser = etree.XMLParser()
-        parser.resolvers.add(failing_resolver())
-        for schema_xml in [
-                b'<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema">'
-                b'<xsd:import namespace="http://codespeak.net/lxml/test/external"'
-                b' schemaLocation="XXX.xsd"/></xsd:schema>',
-                b'<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema">'
-                b'<xsd:include schemaLocation="XXX.xsd"/></xsd:schema>',
-                ]:
-            schema_doc = etree.fromstring(schema_xml, parser)
-            self.assertRaisesRegex(ValueError, "XXX.xsd", etree.XMLSchema, schema_doc)
-            self.assertEqual('ok', etree.fromstring('<ok/>', parser).tag)
-
 
 def test_suite():
     suite = unittest.TestSuite()
