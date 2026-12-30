@@ -203,6 +203,49 @@ jobs:
             }
             extra_hash: "-oldlibs214"
 
+          # The same on Linux ARM, which runs them instead of the system libraries,
+          # from 2.10 on: the config.guess of libxslt 1.1.27 does not know aarch64.
+          - os: ubuntu-24.04-arm
+            python-version: "3.10"
+            env: {
+              STATIC_DEPS: true,
+              LIBXML2_VERSION: 2.10.4,
+              LIBXSLT_VERSION: 1.1.37,
+            }
+            extra_hash: "-oldlibs210"
+          - os: ubuntu-24.04-arm
+            python-version: "3.11"
+            env: {
+              STATIC_DEPS: true,
+              LIBXML2_VERSION: 2.11.9,
+              LIBXSLT_VERSION: 1.1.37,
+            }
+            extra_hash: "-oldlibs211"
+          - os: ubuntu-24.04-arm
+            python-version: "3.12"
+            env: {
+              STATIC_DEPS: true,
+              LIBXML2_VERSION: 2.12.10,
+              LIBXSLT_VERSION: 1.1.37,
+            }
+            extra_hash: "-oldlibs212"
+          - os: ubuntu-24.04-arm
+            python-version: "3.13"
+            env: {
+              STATIC_DEPS: true,
+              LIBXML2_VERSION: 2.13.9,
+              LIBXSLT_VERSION: 1.1.40,
+            }
+            extra_hash: "-oldlibs213"
+          - os: ubuntu-24.04-arm
+            python-version: "3.14"
+            env: {
+              STATIC_DEPS: true,
+              LIBXML2_VERSION: 2.14.6,
+              LIBXSLT_VERSION: 1.1.43,
+            }
+            extra_hash: "-oldlibs214"
+
           # Latest library releases
           - os: ubuntu-latest
             python-version: "3.15"
@@ -281,6 +324,11 @@ jobs:
           - { os: "${{ github.event_name == 'pull_request' && 'windows-11-arm' || 'none' }}", python-version: "3.15t" }
           - { os: "${{ github.event_name == 'pull_request' && 'windows-11-arm' || 'none' }}", python-version: "3.16-dev" }
           - { os: "${{ github.event_name == 'pull_request' && 'windows-11-arm' || 'none' }}", python-version: "3.16t-dev" }
+
+          # Linux ARM sub-jobs
+          # ==================
+          - os: ubuntu-24.04-arm
+            env: { STATIC_DEPS: false }  # the old library versions instead
 
           # Windows sub-jobs
           # ==============
