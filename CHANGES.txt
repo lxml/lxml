@@ -78,6 +78,12 @@ Bugs fixed
   Operations that look up or add names in that dictionary now wait while the parser is parsing.
   Patch by Pierre-Yves Le Borgne.
 
+* LP#2175776: ``getparent()``, ``getnext()``, ``getprevious()``, ``itersiblings()``,
+  ``iterancestors()``, ``iterchildren()`` and ``iterdescendants()`` could find nothing
+  while another thread moved the element or replaced the children, especially in
+  free-threaded Python.
+  Patch by Pierre-Yves Le Borgne.
+
 * LP#2164984: Returning non-element types from a parser target in ``XMLDTDID()`` could crash.
 
 * LP#2175575: In free-threaded Python, the ID dictionaries of ``parseid()`` and ``XMLDTDID()``
@@ -86,13 +92,8 @@ Bugs fixed
   concurrent calls of ``XMLID()``, could also crash.
   Patch by Pierre-Yves Le Borgne.
 
-* LP#2175570: ``Element.xpath()`` and ``XPathEvaluator(element)`` deadlocked since lxml 7.0a1
-  when a global extension function (``FunctionNamespace``) modified the tree.
-  Patch by Pierre-Yves Le Borgne.
-
-* LP#2175571: Moving elements to another document could deadlock since lxml 7.0a1
-  when another thread released its last references to elements in the moved subtree.
-  Patch by Pierre-Yves Le Borgne.
+* LP#2175570, LP#2175571, GH#702: Several deadlocks in lxml 7.0 alpha were resolved.
+  Patches by Pierre-Yves Le Borgne.
 
 * LP#2011542: A processing instruction after the root element crashed ``lxml.sax.ElementTreeContentHandler``
   with ``IndexError``.  It is now kept as following sibling.
@@ -132,6 +133,11 @@ Bugs fixed
   in other threads could see inconsistent trees or crash.
   Patch by Pierre-Yves Le Borgne.
 
+* XPath expressions without extension functions that used ``re:match()`` of the EXSLT regular
+  expressions deadlocked since lxml 7.0a1 when the document came from the default parser of the
+  thread, e.g. from ``fromstring()``.
+  Patch by Pierre-Yves Le Borgne.
+
 * LP#2175573: Reading the ``message`` or ``filename`` of a shared error log entry from several
   threads at the same time could crash in free-threaded Python.  With file system encodings
   that Python decodes in Python code, such as KOI8-R, the ``filename`` could also come out
@@ -139,6 +145,11 @@ Bugs fixed
   Patch by Pierre-Yves Le Borgne.
 
 * A few out-of-memory cases now raise ``MemoryError`` with libxml2 2.13+.
+
+* LP#1570388: With libxml2 2.13 and later, ``ElementTree.write()``, ``xmlfile()`` and the
+  ``write_output()`` method of XSLT results did not report errors when writing out the data
+  that was still buffered at the end, e.g. when the disk was full.
+  Patch by Pierre-Yves Le Borgne.
 
 * GH#545: ``lxml.html.fill_form()`` now selects the matching ``<option>`` of a single-valued ``<select>``
   instead of setting a ``value`` attribute on the ``<select>`` element.
@@ -168,6 +179,9 @@ Bugs fixed
 
 * GH#652: Some C compiler warnings about undefined behaviour were resolved.
   Patch by Mike Kruskal.
+
+* GH#691: A C compiler warnings about ``Py_UNICODE`` usage in Python 3.13+ was resolved.
+  Patch by Pierre-Yves Le Borgne.
 
 * GH#554, GH#610, GH#612, GH#625, LP#1710409: Some test portability issues were resolved.
   Patches by Pierre-Louis Peeters and Pierre-Yves Le Borgne.
