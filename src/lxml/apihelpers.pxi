@@ -674,6 +674,16 @@ cdef int _setAttributeValue(_Element element, key, value) except -1:
     _unlockDict(names_dict)
     return 0
 
+cdef xmlAttr* _getAttributeNodeFromNsName(xmlNode* c_node, const_xmlChar* c_href,
+                                          const_xmlChar* c_name) noexcept:
+    """Return the attribute node of the element, or NULL if it has no such attribute.
+    """
+    c_attr = tree.xmlHasNsProp(c_node, c_name, c_href)
+    if c_attr is not NULL and c_attr.type != tree.XML_ATTRIBUTE_NODE:
+        # A default value from the DTD, for which libxml2 returns the attribute declaration.
+        return NULL
+    return c_attr
+
 cdef int _delAttribute(_Element element, key) except -1:
     ns, tag = _getNsTag(key)
     c_href = <const_xmlChar*>NULL if ns is None else _xcstr(ns)
@@ -682,7 +692,7 @@ cdef int _delAttribute(_Element element, key) except -1:
     return 0
 
 cdef int _delAttributeFromNsName(xmlNode* c_node, const_xmlChar* c_href, const_xmlChar* c_name) noexcept:
-    c_attr = tree.xmlHasNsProp(c_node, c_name, c_href)
+    c_attr = _getAttributeNodeFromNsName(c_node, c_href, c_name)
     if c_attr is NULL:
         # XXX free namespace that is not in use..?
         return -1

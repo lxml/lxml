@@ -290,6 +290,25 @@ class ETreeOnlyTestCase(HelperTestCase):
             True,
             root.attrib.has_key('{http://ns.codespeak.net/test}baz'))
 
+    def test_attribute_del_dtd_default(self):
+        # A default value from the DTD is not an attribute of the element:
+        # deleting it raises KeyError, as for an attribute that does not exist.
+        root = self.etree.XML(
+            b'<!DOCTYPE root [<!ATTLIST root a CDATA "default-a" b CDATA "default-b">]>'
+            b'<root b="B"/>')
+        self.assertEqual('default-a', root.get('a'))
+        self.assertRaises(KeyError, operator.delitem, root.attrib, 'a')
+        self.assertRaises(KeyError, root.attrib.pop, 'a')
+        self.assertEqual('X', root.attrib.pop('a', 'X'))
+        self.assertEqual('default-a', root.get('a'))
+
+        # Without the attribute, its default value shows.
+        self.assertEqual('B', root.attrib.pop('b'))
+        self.assertEqual('default-b', root.get('b'))
+        self.assertRaises(KeyError, operator.delitem, root.attrib, 'b')
+        self.assertEqual('default-b', root.get('b'))
+        self.assertEqual(b'<root/>', self.etree.tostring(root))
+
     def test_attribute_set(self):
         Element = self.etree.Element
         root = Element("root")
