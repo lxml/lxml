@@ -555,12 +555,14 @@ cdef class _ExsltRegExp:
             results = [ result.group() ]
             results.extend( result.groups('') )
         result_list = []
+        # The matches go into a new document of the thread's default parser, without taking its
+        # lock (as 'elem.text = ...' would): an XPath evaluation over another document of that
+        # parser holds it for reading.
         root = Element('matches')
         for s_match in results:
             if isinstance(s_match, tuple):
                 s_match = ''.join(s_match)
-            elem = _makeSubElement(root, 'match')
-            elem.text = s_match
+            elem = _makeSubElement(root, 'match', s_match)
             result_list.append(elem)
         return result_list
 
