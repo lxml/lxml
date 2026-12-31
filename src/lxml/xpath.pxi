@@ -500,8 +500,7 @@ cdef class XPath(_XPathEvaluatorBase):
         return self._path.decode('UTF-8')
 
     def __dealloc__(self):
-        if self._xpath is not NULL:
-            xpath.xmlXPathFreeCompExpr(self._xpath)
+        xpath.xmlXPathFreeCompExpr(self._xpath)
 
     def __repr__(self):
         return self.path
