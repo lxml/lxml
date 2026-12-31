@@ -43,7 +43,32 @@ class BuilderTestCase(HelperTestCase):
         self.assertEqual(b'<p>ab<i>x</i>cdef<b/>gh</p>', etree.tostring(p))
 
     def test_cdata_after_strings(self):
-        self.assertRaises(ValueError, E.b, 'Hello', 'World', etree.CDATA('!'))
+        wrapped = E.b('Hello', 'World', etree.CDATA('!'))
+        self.assertEqual(b'<b><![CDATA[HelloWorld!]]></b>',
+                         etree.tostring(wrapped))
+
+    def test_cdata_after_child(self):
+        wrapped = E.tag(E.sub('x'), etree.CDATA('hello'))
+        self.assertEqual(b'<tag><sub>x</sub><![CDATA[hello]]></tag>',
+                         etree.tostring(wrapped))
+
+    def test_cdata_after_child_tail(self):
+        wrapped = E.tag(E.sub('x'), 'tail', etree.CDATA('hello'))
+        self.assertEqual(b'<tag><sub>x</sub><![CDATA[tailhello]]></tag>',
+                         etree.tostring(wrapped))
+
+    def test_cdata_after_empty_cdata(self):
+        wrapped = E.tag(etree.CDATA(''), etree.CDATA('hello'))
+        self.assertEqual(b'<tag><![CDATA[hello]]></tag>',
+                         etree.tostring(wrapped))
+
+    def test_empty_cdata_after_text(self):
+        wrapped = E.b('pre', etree.CDATA(''))
+        self.assertEqual(b'<b>pre</b>', etree.tostring(wrapped))
+
+    def test_cdata_join_with_cdata_end_marker(self):
+        wrapped = E.b('a]]>', etree.CDATA('b'))
+        self.assertEqual(b'<b>a]]&gt;b</b>', etree.tostring(wrapped))
 
     def test_html_builder(self):
         html = HE.html(
