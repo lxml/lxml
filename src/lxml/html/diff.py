@@ -782,6 +782,12 @@ def flatten_el(el, include_hrefs, skip_tag=False):
 
     If skip_tag is true, then the outermost container tag is
     not returned (just its contents)."""
+    if not isinstance(el.tag, str):
+        # Comments and processing instructions have a function as their tag
+        # and are not rendered, so only the text that follows them is kept.
+        for word in split_words(el.tail):
+            yield html_escape(word)
+        return
     if not skip_tag:
         if el.tag == 'img':
             src = el.get('src')
