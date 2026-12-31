@@ -322,6 +322,7 @@ cdef class iterwalk:
         try:
             if self._matcher is not None and self._index >= 0:
                 node = self._node_stack[self._index][0]
+                _assertValidNode(node)
                 doc = node._doc
                 doc.lock_read()
                 self._matcher.cacheTags(doc)
@@ -329,6 +330,7 @@ cdef class iterwalk:
             # find next node
             while self._index >= 0:
                 node = self._node_stack[self._index][0]
+                _assertValidNode(node)
                 if doc is not node._doc:
                     # Normally, we should traverse only one doc. But if users move elements to other documents
                     # while we're still traversing them, we should handle a document switch as well.
@@ -350,6 +352,7 @@ cdef class iterwalk:
                     node = self._end_node()
                     if self._index < 0:
                         break
+                    _assertValidNode(node)
                     c_child = self._process_non_elements(
                         node._doc, _nextElement(node._c_node))
 

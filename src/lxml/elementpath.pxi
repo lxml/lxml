@@ -340,6 +340,7 @@ cdef class _ElementMatchIterator:
 
     @cython.final
     cdef int _storeNext(self, _Element node) except -1:
+        _assertValidNode(node)
         doc = node._doc
         doc.lock_read()
         try:
@@ -467,6 +468,7 @@ cdef class ElementDepthFirstIterator:
         cdef _Element current_node = self._next_node
         if current_node is None:
             raise StopIteration
+        _assertValidNode(current_node)
         doc = current_node._doc
         doc.lock_read()
         try:

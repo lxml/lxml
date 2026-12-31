@@ -10,6 +10,17 @@ cdef extern from *:
         #define PyUnstable_EnableTryIncRef(obj)
     #endif
 
+    #ifdef Py_GIL_DISABLED
+        #define __lxml_GIL_GUARDS_PROXIES  0
+    #else
+        #define __lxml_GIL_GUARDS_PROXIES  1
+    #endif
+
+    /* With the GIL, a node refers to its proxy with the lowest bit set while another thread
+       frees the proxy, see _releaseProxyNode(). */
+    #define _lx__releasedProxyRef(proxy)  ((void*) (((uintptr_t) (proxy)) | (uintptr_t) 1))
+    #define _lx__isReleasedProxyRef(ref)  ((((uintptr_t) (ref)) & (uintptr_t) 1) != 0)
+
     static CYTHON_INLINE PyObject* _lx__getProxy(xmlNode *c_node) {
         PyObject *proxy;
         if (c_node && c_node->_private) {
@@ -23,6 +34,11 @@ cdef extern from *:
                 c_node->_private = NULL;
                 proxy = Py_None;
             }
+            #else
+            if (_lx__isReleasedProxyRef(proxy)) {
+                /* Being freed: do not resurrect it. */
+                proxy = Py_None;
+            }
             #endif
         } else {
             proxy = Py_None;
@@ -32,6 +48,9 @@ cdef extern from *:
     }
     """
     _Element getProxy "_lx__getProxy" (xmlNode* c_node)
+    const bint GIL_GUARDS_PROXIES "__lxml_GIL_GUARDS_PROXIES"
+    void* _releasedProxyRef "_lx__releasedProxyRef" (void* proxy) noexcept
+    bint _isReleasedProxyRef "_lx__isReleasedProxyRef" (void* ref) noexcept
 
     void PyUnstable_EnableTryIncRef(object o)
     # Enables subsequent uses of PyUnstable_TryIncRef() on obj.
@@ -53,7 +72,8 @@ cdef inline int _registerProxy(_Element proxy, _Document doc,
     """Register a proxy and type for the node it's proxying for.
     """
     #print "registering for:", <int>proxy._c_node
-    assert not hasProxy(c_node), "double registering proxy!"
+    # A proxy that another thread frees can be replaced (see _releaseProxyNode()).
+    assert not hasProxy(c_node) or _isReleasedProxyRef(c_node._private), "double registering proxy!"
     c_node._private = <void*> proxy
     proxy._doc = doc
     proxy._c_node = c_node
@@ -73,7 +93,7 @@ cdef inline int _unregisterProxy(_Element proxy) except -1:
     #assert c_node._private is NULL or c_node._private is <void*>proxy, \
     #    f"Tried to unregister unknown proxy 0x{<stdint.intptr_t> c_node._private:x}, should be 0x{<stdint.intptr_t> <void*> proxy:x}"
 
-    if c_node._private is <void*>proxy:
+    if c_node._private is <void*>proxy or c_node._private is _releasedProxyRef(<void*>proxy):
         c_node._private = NULL
     proxy._c_node = NULL
     proxy._doc = None

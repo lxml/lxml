@@ -1009,6 +1009,13 @@ cdef void _releaseProxyNode(_Element self) noexcept:
     #    cpython.ref._Py_REFCNT(<cpython.object.PyObject*> c_node._private)
 
     doc = self._doc
+    if GIL_GUARDS_PROXIES and c_node._private is <void*>self:
+        # Other threads cannot run since the reference count dropped to zero, but they can while
+        # this one waits for the proxy lock below, e.g. while another thread holds it and runs a
+        # trace function.  Keep them from picking up this proxy from the node meanwhile
+        # (getProxy()), which would resurrect it before it gets invalidated here.  The node keeps
+        # a reference, so that other threads do not free it either (hasProxy()).
+        c_node._private = _releasedProxyRef(<void*>self)
     # None probably means that the unregistration has happened concurrently.
     if doc is not None:
         doc.lock_proxies()
@@ -3548,6 +3555,7 @@ cdef class _AttribIterator:
         cdef Py_ssize_t index
         if self._node is None:
             raise StopIteration
+        _assertValidNode(self._node)
         doc = self._node._doc
         doc.lock_read()
         try:
@@ -3628,7 +3636,8 @@ cdef public class _ElementIterator(_ElementTagMatcher) [
 
     cdef void _storeNext(self, _Element node):
         cdef xmlNode* c_node
-        doc = self._node._doc
+        _assertValidNode(node)
+        doc = node._doc
         doc.lock_read()
         try:
             c_node = self._next_element(node._c_node)
