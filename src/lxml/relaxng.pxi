@@ -275,8 +275,9 @@ cdef int _validateRelaxNGKeepingPsvi(relaxng.xmlRelaxNGValidCtxt* valid_ctxt, _D
     for other threads that do).  Restore them afterwards, and keep out the other RelaxNG
     validations of the document meanwhile, which also change these fields.
 
-    Transformations hold the update lock of their input document from before libxslt runs
-    until it is done, so the fields need saving only while a thread holds it.
+    Transformations hold the update lock of their input document (or the write lock, if their
+    thread already used the document) from before libxslt runs until it is done, so the fields
+    need saving only while a thread holds it.
     """
     cdef _ElementPsvi* c_saved = NULL
     cdef Py_ssize_t count = 0, i

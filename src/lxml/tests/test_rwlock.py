@@ -330,7 +330,9 @@ class RWLockTest(unittest.TestCase):
     @assert_perf_counters(read_acquired=None, update_acquired=1, write_acquired=3,
                           write_upgrade=2, write_reentry=None)
     def test_lock_update(self, lock):
+        self.assertFalse(lock.is_update_locked())
         lock.lock_update()
+        self.assertTrue(lock.is_update_locked())
         self.assertEqual(1, lock.reader_count)
         self.assertFalse(lock.writer_blocking_readers)
         lock.lock_update()
@@ -340,6 +342,7 @@ class RWLockTest(unittest.TestCase):
 
         # Upgrade to the write lock and return to the update lock.
         lock.lock_write()
+        self.assertTrue(lock.is_update_locked())
         self.assertTrue(lock.writer_blocking_readers)
         lock.lock_read()
         lock.unlock_read()
@@ -347,13 +350,18 @@ class RWLockTest(unittest.TestCase):
         self.assertFalse(lock.writer_blocking_readers)
         self.assertEqual(1, lock.reader_count)
         lock.unlock_update()
+        self.assertTrue(lock.is_update_locked())
         lock.unlock_update()
+        self.assertFalse(lock.is_update_locked())
         self.assertEqual(0, lock.reader_count)
 
         # Within the write lock, the update lock is the write lock.
         lock.lock_write()
+        self.assertFalse(lock.is_update_locked())
         lock.lock_update()
+        self.assertTrue(lock.is_update_locked())
         lock.unlock_update()
+        self.assertFalse(lock.is_update_locked())
         self.assertTrue(lock.writer_blocking_readers)
         lock.unlock_write()
         self.assertFalse(lock.writer_blocking_readers)
@@ -361,8 +369,10 @@ class RWLockTest(unittest.TestCase):
         # Within a read lock, the update lock is an upgrade to the write lock.
         lock.lock_read()
         lock.lock_update()
+        self.assertTrue(lock.is_update_locked())
         self.assertTrue(lock.writer_blocking_readers)
         lock.unlock_update()
+        self.assertFalse(lock.is_update_locked())
         self.assertFalse(lock.writer_blocking_readers)
         self.assertEqual(1, lock.reader_count)
         lock.unlock_read()
@@ -539,6 +549,7 @@ class RWLockTest(unittest.TestCase):
         self.run_bounded(update)
         self.assertEqual(0, lock.reader_count)
         self.assertFalse(lock.writer_blocking_readers)
+        self.assertFalse(lock.is_update_locked())
 
     @assert_perf_counters(write_acquired=3)
     def test_lock_write(self, lock):

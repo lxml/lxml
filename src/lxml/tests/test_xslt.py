@@ -5,6 +5,7 @@ Test cases related to XSLT processing
 
 import copy
 import gzip
+import itertools
 import os.path
 import threading
 import unittest
@@ -1665,11 +1666,18 @@ class ETreeXSLTExtFuncTestCase(HelperTestCase):
   </xsl:template>
 </xsl:stylesheet>'''), extensions={('testns', 'validate'): validate})
 
+        def transform_while_reading(tree):
+            results = []
+            tree.xpath('myns:transform()', namespaces={'myns': 'testns'}, extensions={
+                ('testns', 'transform'): lambda ctxt: results.append(st(tree)) or True})
+            return results[0]
+
         # The root element and a child element (validated in a fake root document).
-        for element in (tree, tree[0]):
-            with self.subTest(element=element.tag):
+        for element, transform in itertools.product(
+                (tree, tree[0]), (st, transform_while_reading)):
+            with self.subTest(element=element.tag, transform=transform):
                 validated[:] = [element]
-                result = st(tree).getroot()
+                result = transform(tree).getroot()
                 self.assertEqual('True', result.findtext('valid'))
                 ids = [id_element.text for id_element in result.iterfind('id')]
                 self.assertEqual(6, len(set(ids[:6])))

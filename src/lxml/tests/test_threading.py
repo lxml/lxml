@@ -565,6 +565,73 @@ class ThreadingTestCase(HelperTestCase):
             for thread in threads:
                 thread.join()
 
+    def test_thread_xslt_extension_waits_for_overlapping_relaxng_validations(self):
+        # Like above, but the second validation starts while the first one reports an error,
+        # and ends after it.  The document has no names dict, whose lock would keep the
+        # validations apart.
+        etree = self.etree
+        style = etree.XML(b'''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>''')
+        root = etree.XSLT(style)(style, profile_run=True).xslt_profile.getroot()
+        self.assertEqual('profile', root.tag)
+        root[:] = []
+        for tag in ('valid', 'invalid'):
+            etree.SubElement(root, tag)
+        schema = etree.XML('''\
+<element name="profile" xmlns="http://relaxng.org/ns/structure/1.0">
+  <zeroOrMore><element name="valid"><empty/></element></zeroOrMore>
+</element>''')
+        second_error = threading.Event()
+        results = []
+
+        def start_second():
+            if second.ident is None:
+                second.start()
+                # (This wait only ends early if the validations are not kept apart.)
+                second_error.wait(0.5)
+
+        def wait_for_first():
+            second_error.set()
+            # The time limit only bounds the time it takes to fail.
+            first.join(60)
+
+        def validate(relaxng, on_error):
+            class Log(etree.PyErrorLog):
+                def receive(self, entry):
+                    on_error()
+
+            # The global error log is local to this thread.
+            etree.use_global_python_log(Log())
+            results.append(relaxng.validate(root))
+
+        first, second = [
+            threading.Thread(target=validate, args=(etree.RelaxNG(schema), on_error), daemon=True)
+            for on_error in (start_second, wait_for_first)]
+
+        def validate_in_threads(context):
+            first.start()
+            for thread in (first, second):
+                thread.join(60)
+            return True
+
+        transform = etree.XSLT(etree.XML(b'''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:test="testns">
+  <xsl:template match="/">
+    <out>
+      <xsl:for-each select="//*"><id><xsl:value-of select="generate-id()"/></id></xsl:for-each>
+      <xsl:if test="test:validate-in-threads()">
+        <xsl:for-each select="//*"><id><xsl:value-of select="generate-id()"/></id></xsl:for-each>
+      </xsl:if>
+    </out>
+  </xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'validate-in-threads'): validate_in_threads})
+
+        ids = [id_element.text for id_element in transform(root).getroot()]
+        self.assertEqual([False, False], results)
+        self.assertEqual(3, len(set(ids[:3])))
+        self.assertEqual(ids[:3], ids[3:])
+
     def test_thread_xslt_extensions_concurrent_readers(self):
         # Transformations with extension functions let other threads read their input documents
         # while the extension functions run, but not while libxslt changes the input documents

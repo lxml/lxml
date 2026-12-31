@@ -401,6 +401,7 @@ cdef class RWLock:
     # (see _counted_read_holds()).
     cdef thread_id _update_owner
     cdef int _update_reentry
+    cdef int _write_locked_updates      # (write lock owner) taken by lock_update() instead
     cdef lock_perf _perf_counters
 
     @cython.inline
@@ -864,7 +865,9 @@ cdef class RWLock:
             self._update_reentry += 1
             return 0
         if self._owns_write_lock(my_lock_id) or self._counted_read_holds(my_lock_id):
-            return self.lock_write()
+            self.lock_write()
+            self._write_locked_updates += 1
+            return 0
 
         # Keep out writers and other update locks.
         self._writer_lock.acquire()
@@ -892,6 +895,7 @@ cdef class RWLock:
         cdef unsigned long my_lock_id = self._my_lock_id()
         if load_relaxed(&self._update_owner) != my_lock_id:
             # lock_update() took the write lock.
+            self._write_locked_updates -= 1
             self.unlock_write()
             return
 
@@ -925,10 +929,11 @@ cdef class RWLock:
                 self._upgraded_holds > 0)
 
     cdef bint is_update_locked(self) noexcept:
-        """Check if a thread owns the update lock.  A reader of the lock sees the update lock
-        that a thread took before it upgraded it to the write lock (which waits for readers).
+        """Check if a thread owns the update lock, or the write lock from lock_update().
+        A reader of the lock sees the update lock that a thread took before it upgraded it
+        to the write lock (which waits for readers).
         """
-        return load_relaxed(&self._update_owner) != 0
+        return self._write_locked_updates > 0 or load_relaxed(&self._update_owner) != 0
 
     cdef int downgrade_update(self) noexcept:
         """Return from the write lock to the update lock (see owns_upgraded_update_lock()),

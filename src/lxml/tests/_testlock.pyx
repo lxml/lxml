@@ -97,6 +97,9 @@ cdef class _RWLock:
     def unlock_update(self):
         self._lock.unlock_update()
 
+    def is_update_locked(self):
+        return self._lock.is_update_locked()
+
     def owns_upgraded_update_lock(self):
         return self._lock.owns_upgraded_update_lock()
 
