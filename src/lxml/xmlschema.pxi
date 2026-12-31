@@ -130,7 +130,7 @@ cdef class XMLSchema(_Validator):
         cdef xmlDoc* c_doc
         cdef xmlNode* c_node
         cdef bint in_place
-        cdef _ErrorLog error_log
+        cdef list errors = []
         cdef _LogEntry entry
         cdef int ret
         cdef bint add_attribute_defaults = self._add_attribute_defaults
@@ -159,12 +159,15 @@ cdef class XMLSchema(_Validator):
             # or XSLT call this while it is in their fake root document (under the write lock).
             in_place = (tree.xmlDocGetRootElement(doc._c_doc) is not c_node
                         and not _isInFakeRootDoc(doc._c_doc, c_node))
-            # The errors of a sub-element get their paths in the validated tree.  They are
-            # collected in a log of this call to change them before other threads can see them.
-            error_log = _ErrorLog() if in_place else self._error_log
-            # Need a cast here because older libxml2 releases do not use 'const' in the functype.
-            xmlschema.xmlSchemaSetValidStructuredErrors(
-                valid_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>error_log)
+            # Need casts here because older libxml2 releases do not use 'const' in the functype.
+            if in_place:
+                # Change the paths of the errors to those in the validated tree before Python
+                # code or other threads can see them.
+                xmlschema.xmlSchemaSetValidStructuredErrors(
+                    valid_ctxt, <xmlerror.xmlStructuredErrorFunc> _collectError, <void*>errors)
+            else:
+                xmlschema.xmlSchemaSetValidStructuredErrors(
+                    valid_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>self._error_log)
 
             # Validation can add attributes and IDs, which use the names dict.
             names_dict = doc.lock_dict_owned()
@@ -179,17 +182,16 @@ cdef class XMLSchema(_Validator):
             finally:
                 _unlockDictOwned(names_dict)
             if in_place:
-                _rebaseTreeLogPaths(error_log, c_node)
-                for entry in error_log:
-                    self._error_log.receive(entry)
-                if error_log.last_error is not None:
-                    self._error_log.last_error = error_log.last_error
+                _rebaseTreeLogPaths(errors, c_node)
         finally:
             if add_attribute_defaults:
                 doc.unlock_write()
             else:
                 doc.unlock_read()
             xmlschema.xmlSchemaFreeValidCtxt(valid_ctxt)
+
+        for entry in errors:
+            _forwardEntry(self._error_log, entry)
 
         if ret == -1:
             raise XMLSchemaValidateError(

@@ -301,7 +301,7 @@ class ThreadingTestCase(HelperTestCase):
         class PauseAtSecondError(self.etree.PyErrorLog):
             # The global error log of the validating thread receives each error.
             def receive(self, entry):
-                received.append(entry)
+                received.append(entry.path)
                 if len(received) == 2:
                     paused.set()
                     resume.wait()
@@ -323,9 +323,9 @@ class ThreadingTestCase(HelperTestCase):
             thread.join()
 
         self.assertEqual([False], valid)
-        self.assertEqual(2, len(received))
         paths = [entry.path for entry in schema.error_log]
         self.assertEqual(['/a/b[1]', '/a/b[2]'], paths)
+        self.assertEqual(paths, received)
         self.assertEqual([], [path for path in paths_meanwhile if path not in paths])
 
     def test_thread_xslt_attr_replace(self):

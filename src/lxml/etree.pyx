@@ -3296,29 +3296,28 @@ cdef str _subtreePath(str root_path, str path):
     return '/' + step + path[len(root_path):]
 
 
-cdef int _rebaseTreeLogPaths(_ListErrorLog error_log, xmlNode* c_root) except -1:
-    """Change the paths in the entries of 'error_log', which were found below (or at) the
-    element 'c_root', to their paths in the tree whose root element is 'c_root', as they
-    were when the validation used it as the root of a temporary document.
+cdef int _rebaseTreeLogPaths(list entries, xmlNode* c_root) except -1:
+    """Change the paths in the log entries, which were found below (or at) the element
+    'c_root', to their paths in the tree whose root element is 'c_root', as they were
+    when the validation used it as the root of a temporary document.
 
     This changes the entries in place, so no other thread may see them yet.
     """
     cdef _LogEntry entry
     cdef xmlChar* c_path
     root_path = _nodePath(c_root)
-    with cython.critical_section(error_log._entries):
-        for entry in error_log._entries:
-            if entry._c_path is NULL:
-                continue
-            path = funicode(entry._c_path)
-            if path != root_path and not path.startswith(root_path + '/'):
-                continue
-            path_utf8 = _utf8(_subtreePath(root_path, path))
-            c_path = tree.xmlStrdup(_xcstr(path_utf8))
-            if c_path is NULL:
-                raise MemoryError()
-            tree.xmlFree(entry._c_path)
-            entry._c_path = c_path
+    for entry in entries:
+        if entry._c_path is NULL:
+            continue
+        path = funicode(entry._c_path)
+        if path != root_path and not path.startswith(root_path + '/'):
+            continue
+        path_utf8 = _utf8(_subtreePath(root_path, path))
+        c_path = tree.xmlStrdup(_xcstr(path_utf8))
+        if c_path is NULL:
+            raise MemoryError()
+        tree.xmlFree(entry._c_path)
+        entry._c_path = c_path
     return 0
 
 
