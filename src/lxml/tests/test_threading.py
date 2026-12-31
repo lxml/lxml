@@ -862,6 +862,49 @@ class ThreadingTestCase(HelperTestCase):
         self._run_threads(3, user, main_func=mover)
         self.assertEqual(5, len(moved))
 
+    def test_readers_wait_for_new_document_of_moved_element(self):
+        # Threads that wait for the document of an element while another thread moves the
+        # element to a document with a different lock must then wait for that document, too,
+        # and find what the other thread changes there before it releases the lock.
+        import copy
+        doc_a = self.etree.XML('<a><moved/></a>', self.etree.XMLParser())
+        doc_b = self.etree.XML('<b/>', self.etree.XMLParser())
+        moved = doc_a[0]
+        tree = self.etree.ElementTree(moved)
+        threads = []
+        siblings = []
+        copies = []
+
+        def start_and_wait(func):
+            thread = threading.Thread(target=func)
+            threads.append(thread)
+            thread.start()
+            thread.join(0.1)
+
+        def move(context):
+            # This thread holds the write locks of both documents.
+            start_and_wait(lambda: siblings.extend(moved.itersiblings()))
+            start_and_wait(lambda: copies.append(copy.deepcopy(tree)))
+            doc_b.append(moved)
+            return True
+
+        def move_and_change(context):
+            # This thread holds the write lock of doc_b.
+            doc_a.xpath('f()', extensions={(None, 'f'): move})
+            for thread in threads:
+                thread.join(0.1)
+            moved.text = 'text'
+            self.etree.SubElement(doc_b, 'sibling')
+            return True
+
+        try:
+            doc_b.xpath('f()', extensions={(None, 'f'): move_and_change})
+        finally:
+            for thread in threads:
+                thread.join()
+        self.assertEqual([doc_b[1]], siblings)
+        self.assertEqual([b'<moved>text</moved>'], [self.etree.tostring(c) for c in copies])
+
     # Parsing adds names to the names dict of the parser, which all documents
     # of the parser share.  Operations on them that look up or add names in the
     # dict must wait for a parse that runs in another thread.
