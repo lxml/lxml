@@ -523,7 +523,7 @@ cdef class XSLT:
         xslt_profile that holds an XML tree with profiling data.
         """
         cdef _XSLTContext context = None
-        cdef _XSLTResolverContext resolver_context
+        cdef _XSLTResolverContext resolver_context = None
         cdef _Document input_doc
         cdef _Element root_node
         cdef _Document result_doc
