@@ -362,8 +362,9 @@ cdef class DTD(_Validator):
         """
         cdef _Document doc
         cdef _Element root_node
-        cdef xmlDoc* c_doc
         cdef dtdvalid.xmlValidCtxt* valid_ctxt
+        cdef list errors = []
+        cdef _LogEntry entry
         cdef int ret = -1
 
         assert self._c_dtd is not NULL, "DTD not initialised"
@@ -379,24 +380,123 @@ cdef class DTD(_Validator):
         valid_ctxt.error = <dtdvalid.xmlValidityErrorFunc>_nullGenericErrorFunc
         valid_ctxt.userData = NULL
 
-        # xmlValidateDtd() modifies the document (its DTD pointers and ID/IDREF tables).
+        # Validation changes the attributes of the document, and the tree for a sub-element.
         doc.lock_write()
         # Validation adds IDs and declarations to hash tables that use the names dict.
         names_dict = doc.lock_dict_owned()
         try:
             with self._error_log:
-                c_doc = _fakeRootDoc(doc, root_node._c_node)
-                ret = dtdvalid.xmlValidateDtd(valid_ctxt, c_doc, self._c_dtd)
-                _destroyFakeDoc(doc._c_doc, c_doc)
+                # Python code in the error logs must not run before the changes are undone.
+                xmlerror.xmlSetStructuredErrorFunc(
+                    <void*>errors, <xmlerror.xmlStructuredErrorFunc>_collectError)
+                ret = _validateInTemporaryDoc(valid_ctxt, doc, root_node._c_node, self._c_dtd)
         finally:
             _unlockDictOwned(names_dict)
             doc.unlock_write()
             dtdvalid.xmlFreeValidCtxt(valid_ctxt)
 
+        for entry in errors:
+            _forwardEntry(self._error_log, entry)
+
         if ret == -1:
             raise DTDValidateError("Internal error in DTD validation",
                                    self._error_log)
         return ret == 1
+
+
+cdef extern from *:
+    """
+    /* libxml2 2.13+ links ID attributes to their entry in the ID table of the document.
+       It marks the link as deprecated, but has no functions to read or set it. */
+    #if defined(__GNUC__)
+    #pragma GCC diagnostic push
+    #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    #endif
+    /* Returns NULL if it is not an ID attribute. */
+    static CYTHON_INLINE void* __lxml_unlink_id(xmlAttr *c_attr) {
+    #if LIBXML_VERSION >= 21300
+        void *c_id = c_attr->id;
+        c_attr->id = NULL;
+        return c_id;
+    #else
+        return (c_attr->atype == XML_ATTRIBUTE_ID) ? c_attr : NULL;
+    #endif
+    }
+    static CYTHON_INLINE void __lxml_link_id(xmlAttr *c_attr, void *c_id) {
+    #if LIBXML_VERSION >= 21300
+        c_attr->id = (xmlID*) c_id;
+    #else
+        (void) c_id;
+    #endif
+        c_attr->atype = XML_ATTRIBUTE_ID;
+    }
+    #if defined(__GNUC__)
+    #pragma GCC diagnostic pop
+    #endif
+    """
+    void* _unlinkId "__lxml_unlink_id" (xmlAttr* c_attr) noexcept nogil
+    void _linkId "__lxml_link_id" (xmlAttr* c_attr, void* c_id) noexcept nogil
+
+
+cdef void _lendAttributes(xmlNode* c_top, bint with_top, xmlDoc* c_doc) noexcept nogil:
+    """Let the attributes below 'c_top' (and its own) belong to 'c_doc', without an ID."""
+    cdef xmlNode* c_node = c_top
+    cdef xmlAttr* c_attr
+    tree.BEGIN_FOR_EACH_ELEMENT_FROM(c_top, c_node, with_top)
+    if c_node.type == tree.XML_ELEMENT_NODE:
+        c_attr = c_node.properties
+        while c_attr is not NULL:
+            c_attr.doc = c_doc
+            c_attr._private = _unlinkId(c_attr)
+            c_attr = c_attr.next
+    tree.END_FOR_EACH_ELEMENT_FROM(c_node)
+
+
+cdef void _returnAttributes(xmlNode* c_top, bint with_top, xmlDoc* c_doc) noexcept nogil:
+    """Undo _lendAttributes() for attributes of 'c_doc'."""
+    cdef xmlNode* c_node = c_top
+    cdef xmlAttr* c_attr
+    tree.BEGIN_FOR_EACH_ELEMENT_FROM(c_top, c_node, with_top)
+    if c_node.type == tree.XML_ELEMENT_NODE:
+        c_attr = c_node.properties
+        while c_attr is not NULL:
+            c_attr.doc = c_doc
+            if c_attr._private is not NULL:
+                _linkId(c_attr, c_attr._private)
+                c_attr._private = NULL
+            c_attr = c_attr.next
+    tree.END_FOR_EACH_ELEMENT_FROM(c_node)
+
+
+cdef int _validateInTemporaryDoc(dtdvalid.xmlValidCtxt* valid_ctxt, _Document doc,
+                                 xmlNode* c_node, tree.xmlDtd* c_dtd) except? -1:
+    """Validate the element as the root element of a temporary document, because
+    xmlValidateDtd() replaces the DTD of the document and discards its ID table.
+
+    libxml2 2.13+ only adds attributes to the ID table of the document that they belong to.
+    """
+    cdef xmlDoc* c_base_doc = doc._c_doc
+    cdef xmlDoc* c_doc = _fakeRootDoc(doc, c_node)
+    cdef xmlNode* c_root
+    cdef bint is_root = c_doc is c_base_doc
+    cdef int ret
+
+    if is_root:
+        # xmlValidateDtd() does not leave the root element, so it can stay in its place.
+        c_doc = _copyDoc(c_base_doc, 0)
+        c_doc.children = c_doc.last = c_node
+
+    c_root = tree.xmlDocGetRootElement(c_doc)
+    _lendAttributes(c_root, is_root, c_doc)
+    ret = dtdvalid.xmlValidateDtd(valid_ctxt, c_doc, c_dtd)
+    _returnAttributes(c_root, is_root, c_base_doc)
+
+    if is_root:
+        c_doc.children = c_doc.last = NULL
+        tree.xmlFreeDoc(c_doc)
+    else:
+        _destroyFakeDoc(c_base_doc, c_doc)
+    return ret
 
 
 cdef tree.xmlDtd* _parseDtdFromFilelike(file) except NULL:
