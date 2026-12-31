@@ -588,6 +588,40 @@ class HtmlParserTestCase(HelperTestCase):
             ("start", "html"), ("start", "body"),
             ("end", "body"), ("end", "html")], events)
 
+    def test_html_parser_target_end_ns(self):
+        # HTML has no namespace declarations, so a target that asks for them gets none.
+        events = []
+        class Target:
+            def start(self, tag, attrib):
+                events.append(("start", tag))
+            def end(self, tag):
+                events.append(("end", tag))
+            def end_ns(self, prefix):
+                events.append(("end-ns", prefix))
+            def close(self):
+                return "DONE"
+
+        parser = self.etree.HTMLParser(target=Target())
+
+        parser.feed("<html><body></body></html>")
+        done = parser.close()
+
+        self.assertEqual("DONE", done)
+        self.assertEqual([
+            ("start", "html"), ("start", "body"),
+            ("end", "body"), ("end", "html")], events)
+
+    def test_html_pull_parser_end_ns_events(self):
+        parser = self.etree.HTMLPullParser(events=("start", "end", "end-ns"))
+        parser.feed("<html><body></body></html>")
+        root = parser.close()
+
+        self.assertEqual([
+            ("start", "html"), ("start", "body"),
+            ("end", "body"), ("end", "html")],
+            [(event, el.tag) for event, el in parser.read_events()])
+        self.assertEqual("html", root.tag)
+
     def test_html_parser_target_doctype_empty(self):
         assertFalse  = self.assertFalse
         events = []
