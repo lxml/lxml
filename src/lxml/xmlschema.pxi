@@ -127,8 +127,9 @@ cdef class XMLSchema(_Validator):
         cdef xmlschema.xmlSchemaValidCtxt* valid_ctxt
         cdef _Document doc
         cdef _Element root_node
+        cdef xmlDoc* c_doc
         cdef xmlNode* c_node
-        cdef bint is_root
+        cdef bint in_place
         cdef _ErrorLog error_log
         cdef _LogEntry entry
         cdef int ret
@@ -154,11 +155,13 @@ cdef class XMLSchema(_Validator):
                     valid_ctxt, xmlschema.XML_SCHEMA_VAL_VC_I_CREATE)
 
             self._error_log.clear()
-            # A sub-element is validated in its place, as the root of the validation.
-            is_root = tree.xmlDocGetRootElement(doc._c_doc) is c_node
+            # A sub-element is validated in its place, as the root of the validation, unless XPath
+            # or XSLT call this while it is in their fake root document (under the write lock).
+            in_place = (tree.xmlDocGetRootElement(doc._c_doc) is not c_node
+                        and not _isInFakeRootDoc(doc._c_doc, c_node))
             # The errors of a sub-element get their paths in the validated tree.  They are
             # collected in a log of this call to change them before other threads can see them.
-            error_log = self._error_log if is_root else _ErrorLog()
+            error_log = _ErrorLog() if in_place else self._error_log
             # Need a cast here because older libxml2 releases do not use 'const' in the functype.
             xmlschema.xmlSchemaSetValidStructuredErrors(
                 valid_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>error_log)
@@ -166,14 +169,16 @@ cdef class XMLSchema(_Validator):
             # Validation can add attributes and IDs, which use the names dict.
             names_dict = doc.lock_dict_owned()
             try:
+                c_doc = doc._c_doc if in_place else _fakeRootDoc(doc, c_node)
                 with nogil:
-                    if is_root:
-                        ret = xmlschema.xmlSchemaValidateDoc(valid_ctxt, doc._c_doc)
-                    else:
+                    if in_place:
                         ret = xmlschema.xmlSchemaValidateOneElement(valid_ctxt, c_node)
+                    else:
+                        ret = xmlschema.xmlSchemaValidateDoc(valid_ctxt, c_doc)
+                _destroyFakeDoc(doc._c_doc, c_doc)
             finally:
                 _unlockDictOwned(names_dict)
-            if not is_root:
+            if in_place:
                 _rebaseTreeLogPaths(error_log, c_node)
                 for entry in error_log:
                     self._error_log.receive(entry)

@@ -185,6 +185,53 @@ class ETreeXMLSchemaTestCase(HelperTestCase):
         tree = etree.ElementTree(root[1])
         self.assertEqual('/a/b[2]', tree.getpath(root[1][1]))
 
+    def test_xmlschema_subelement_in_extension_function(self):
+        schema = etree.XMLSchema(self.parse('''
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <xsd:element name="b">
+    <xsd:complexType>
+      <xsd:sequence>
+        <xsd:element name="c" type="xsd:int" maxOccurs="2"/>
+      </xsd:sequence>
+    </xsd:complexType>
+  </xsd:element>
+</xsd:schema>
+'''))
+
+        other_root = etree.XML('<o/>', etree.XMLParser())  # a document with another lock
+
+        def validate(context, nodes):
+            return schema.validate(nodes[0])
+
+        def move_and_validate(context, nodes):
+            other_root[:] = nodes
+            return schema.validate(nodes[0])
+
+        def run_xpath(element, function):
+            return etree.ElementTree(element).xpath(
+                'f:validate(/b)', namespaces={'f': 'urn:f'},
+                extensions={('urn:f', 'validate'): function})
+
+        def run_xslt(element, function):
+            transform = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:f="urn:f">
+  <xsl:template match="/"><r><xsl:value-of select="f:validate(/b)"/></r></xsl:template>
+</xsl:stylesheet>'''), extensions={('urn:f', 'validate'): function})
+            return transform(element).getroot().text == 'true'
+
+        # XPath and XSLT give the children a temporary parent while they run on a sub-element.
+        for run in (run_xpath, run_xslt):
+            with self.subTest(run=run.__name__):
+                root = etree.XML('<a><b><c>1</c><c>2</c></b></a>')
+                self.assertTrue(run(root[0], validate))
+                self.assertIs(root[0], root[0][0].getparent())
+                self.assertTrue(run(root[0], move_and_validate))
+                self.assertEqual(b'<o><b><c>1</c><c>2</c></b></o>', etree.tostring(other_root))
+
+                root = etree.XML('<a><b><c>1</c><c>x</c></b></a>')
+                self.assertFalse(run(root[0], validate))
+                self.assertEqual({'/b/c[2]'}, {entry.path for entry in schema.error_log})
+
     def test_xmlschema_parse(self):
         schema = self.parse('''
 <xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema">
