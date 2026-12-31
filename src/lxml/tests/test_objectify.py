@@ -6,6 +6,7 @@ import functools
 import itertools
 import operator
 import random
+import sys
 import unittest
 
 from .common_imports import (
@@ -436,6 +437,27 @@ class ObjectifyTestCase(HelperTestCase):
         self.assertEqual(None, root.c1[0].get("myattr"))
         self.assertEqual("A",  root.c1[1].get("myattr"))
         self.assertEqual("B",  root.c1[2].get("myattr"))
+
+    def test_setattr_elements_of_other_parsers(self):
+        # The assignment locks the documents of the copied elements together with the
+        # target document.  Replacing the existing child with a list takes them again
+        # in the slice assignment.  (Unbalanced lock releases are ignored AssertionErrors.)
+        root = self.XML('<root><c>old</c><d/></root>')
+        others = [objectify.fromstring('<o><v>%d</v></o>' % i, objectify.makeparser())
+                  for i in range(2)]
+        unraisable = []
+        old_hook = sys.unraisablehook
+        sys.unraisablehook = lambda u: unraisable.append(f"{u.exc_type.__name__}: {u.exc_value}")
+        try:
+            root.c = [others[0].v, others[1].v, root.d]
+            root.addattr('d', others[1].v)
+            objectify.ObjectPath('root.e').setattr(root, others[0].v)
+        finally:
+            sys.unraisablehook = old_hook
+        self.assertEqual([], unraisable)
+        self.assertEqual(['0', '1', ''], [c.text or '' for c in root.c])
+        self.assertEqual(['', '1'], [d.text or '' for d in root.d])
+        self.assertEqual('0', root.e.text)
 
     def test_child_addattr(self):
         root = self.XML(xml_str)

@@ -65,6 +65,11 @@ cdef extern from "etree_api.h":
     cdef void lock_write2(_Document doc1, _Document doc2) noexcept
     cdef void unlock_write2(_Document doc1, _Document doc2) noexcept
 
+    # write locking of a document together with other documents (a document or a list),
+    # e.g. when copying parts of them into the first one
+    cdef object lock_write_many(_Document doc, object other_docs)
+    cdef int unlock_write_many(_Document doc, object locked) except -1
+
     # locking the names dict of a document around libxml2 calls that use names
     cdef void* lock_dict(_Document doc) noexcept
     cdef void unlock_dict(void* names_dict) noexcept

@@ -685,6 +685,46 @@ class ThreadingTestCase(HelperTestCase):
         self.assertIs(items['first'][0], items['second'][0])
         self.assertIs(items['first'][0], ids.items()[0])
 
+    def test_thread_writer_of_objectify_value_document_waits(self):
+        # lxml.objectify copies the elements of other documents that it gets as values
+        # (without the GIL), so threads that change those documents must wait for the
+        # assignment, also when they do not share the lock of the target document.
+        from lxml import objectify
+        other = objectify.fromstring('<b>' + '<c>t</c>' * 100 + '</b>', objectify.makeparser())
+        writer_started = threading.Event()
+        writer_finished = threading.Event()
+        writers = []
+        copies_after_writer = []
+
+        def write():
+            writer_started.set()
+            other.set('written', 'yes')
+            writer_finished.set()
+
+        class Lookup(self.etree.CustomElementClassLookup):
+            # The parser of the target document looks up the class of each copy.
+            def lookup(self, node_type, document, namespace, name):
+                if name == 'c':
+                    if not writers:
+                        writers.append(threading.Thread(target=write))
+                        writers[0].start()
+                        writer_started.wait()
+                    elif writer_finished.is_set():
+                        copies_after_writer.append(name)
+                return None
+
+        parser = objectify.makeparser()
+        parser.set_element_class_lookup(Lookup(objectify.ObjectifyElementClassLookup()))
+        root = objectify.fromstring('<a/>', parser)
+        try:
+            root.copy = list(other.c)
+        finally:
+            for thread in writers:
+                thread.join()
+        self.assertEqual(['t'] * 100, [copy.text for copy in root.copy])
+        self.assertEqual([], copies_after_writer)
+        self.assertEqual('yes', other.get('written'))
+
     def test_concurrent_proxies(self):
         XML = self.etree.XML
         root = XML(b'<root><a>A</a><b xmlns="test">B</b><c/></root>')
