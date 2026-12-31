@@ -22,6 +22,79 @@ cdef XPath _check_for_default_attributes = XPath(
     "boolean(//xs:attribute[@default or @fixed][1])",
     namespaces={'xs': 'http://www.w3.org/2001/XMLSchema'})
 
+# Validating values of these built-in types adds the attributes that hold them to the
+# ID and IDREF tables of the validated document, or changes their attribute type.
+cdef frozenset _ID_TYPE_NAMES = frozenset({'ID', 'IDREF', 'IDREFS', 'ENTITY', 'ENTITIES'})
+
+
+cdef bint _refersToIdType(xmlNode* c_element, tree.xmlAttr* c_attr) except -1:
+    """Check if the attribute value contains the name of one of the types in _ID_TYPE_NAMES.
+    """
+    cdef const_char* c_value
+    cdef xmlNode* c_text = c_attr.children
+    if c_text is NULL:
+        return False
+    if c_text.next is NULL and c_text.type == tree.XML_TEXT_NODE:
+        c_value = <const_char*>c_text.content
+        if c_value is NULL or (cstring_h.strstr(c_value, "ID") is NULL and
+                               cstring_h.strstr(c_value, "ENTIT") is NULL):
+            return False
+    for qname in _attributeValue(c_element, c_attr).split():
+        if qname.rpartition(':')[2] in _ID_TYPE_NAMES:
+            return True
+    return False
+
+
+cdef bint _xmlSchemaUsesIdTypes(xmlDoc* c_doc) except -1:
+    """Check if the schema document refers to one of the built-in types in _ID_TYPE_NAMES,
+    from which all its types with ID semantics derive.
+
+    Included or imported schema documents are out of reach, so assume that they do.
+    """
+    cdef tree.xmlAttr* c_attr
+    cdef xmlNode* c_node = tree.xmlDocGetRootElement(c_doc)
+    tree.BEGIN_FOR_EACH_ELEMENT_FROM(c_node, c_node, 1)
+    if _tagMatches(c_node, <const_xmlChar*>"http://www.w3.org/2001/XMLSchema", NULL):
+        if (tree.xmlStrEqual(c_node.name, <const_xmlChar*>"include") or
+                tree.xmlStrEqual(c_node.name, <const_xmlChar*>"import") or
+                tree.xmlStrEqual(c_node.name, <const_xmlChar*>"redefine") or
+                tree.xmlStrEqual(c_node.name, <const_xmlChar*>"override")):
+            return True
+        c_attr = c_node.properties
+        while c_attr is not NULL:
+            if c_attr.ns is NULL and (
+                    tree.xmlStrEqual(c_attr.name, <const_xmlChar*>"type") or
+                    tree.xmlStrEqual(c_attr.name, <const_xmlChar*>"base") or
+                    tree.xmlStrEqual(c_attr.name, <const_xmlChar*>"itemType") or
+                    tree.xmlStrEqual(c_attr.name, <const_xmlChar*>"memberTypes")):
+                if _refersToIdType(c_node, c_attr):
+                    return True
+            c_attr = c_attr.next
+    tree.END_FOR_EACH_ELEMENT_FROM(c_node)
+    return False
+
+
+cdef void _markAttributesAsIds(xmlNode* c_node) noexcept nogil:
+    """Set the type of all attributes of the element to ID until _restoreAttributeTypes().
+
+    Validation adds the values of 'xs:ID' attributes to the ID table of the document, and
+    rejects those that are already in it.  It does neither for attributes of this type.
+    """
+    cdef tree.xmlAttr* c_attr = c_node.properties
+    while c_attr is not NULL:
+        c_attr._private = <void*> (<size_t> c_attr.atype + 1)
+        c_attr.atype = tree.XML_ATTRIBUTE_ID
+        c_attr = c_attr.next
+
+
+cdef void _restoreAttributeTypes(xmlNode* c_node) noexcept nogil:
+    cdef tree.xmlAttr* c_attr = c_node.properties
+    while c_attr is not NULL:
+        if c_attr._private is not NULL:  # otherwise, the validation added it as a default
+            c_attr.atype = <tree.xmlAttributeType> (<size_t> c_attr._private - 1)
+            c_attr._private = NULL
+        c_attr = c_attr.next
+
 
 cdef class XMLSchema(_Validator):
     """XMLSchema(self, etree=None, file=None)
@@ -37,10 +110,12 @@ cdef class XMLSchema(_Validator):
     cdef _Document _doc
     cdef bint _has_default_attributes
     cdef bint _add_attribute_defaults
+    cdef bint _uses_id_types
 
     def __cinit__(self):
         self._has_default_attributes = True # play it safe
         self._add_attribute_defaults = False
+        self._uses_id_types = True  # play it safe
 
     def __init__(self, etree=None, *, file=None, bint attribute_defaults=False):
         if self._c_schema is not NULL:
@@ -112,6 +187,7 @@ cdef class XMLSchema(_Validator):
 
         if self._doc is not None:
             self._has_default_attributes = _check_for_default_attributes(self._doc)
+            self._uses_id_types = _xmlSchemaUsesIdTypes(self._doc._c_doc)
         self._add_attribute_defaults = attribute_defaults and self._has_default_attributes
 
     def __dealloc__(self):
@@ -134,6 +210,7 @@ cdef class XMLSchema(_Validator):
         cdef _LogEntry entry
         cdef int ret
         cdef bint add_attribute_defaults = self._add_attribute_defaults
+        cdef bint uses_id_types = self._uses_id_types
 
         assert self._c_schema is not NULL, "Schema instance not initialised"
         doc = _documentOrRaise(etree)
@@ -175,7 +252,12 @@ cdef class XMLSchema(_Validator):
                 c_doc = doc._c_doc if in_place else _fakeRootDoc(doc, c_node)
                 with nogil:
                     if in_place:
+                        if uses_id_types:
+                            # Elements outside of the validated tree may have the ID of its root.
+                            _markAttributesAsIds(c_node)
                         ret = xmlschema.xmlSchemaValidateOneElement(valid_ctxt, c_node)
+                        if uses_id_types:
+                            _restoreAttributeTypes(c_node)
                     else:
                         ret = xmlschema.xmlSchemaValidateDoc(valid_ctxt, c_doc)
                 _destroyFakeDoc(doc._c_doc, c_doc)
