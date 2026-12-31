@@ -74,7 +74,8 @@ _class_xpath = etree.XPath("descendant-or-self::*[@class and contains(concat(' '
 _id_xpath = etree.XPath("descendant-or-self::*[@id=$id]")
 _collect_string_content = etree.XPath("string()", smart_strings=False)
 _find_css_urls = re.compile(r'url\(('+'["][^"]*["]|'+"['][^']*[']|"+r'[^)]*)\)', re.I).finditer
-_iter_css_imports = re.compile(r'@import "(.*?)"').finditer
+_iter_css_imports = re.compile(
+    r'''@import\s*("[^"\n]*"|'[^'\n]*')''', re.I).finditer
 _label_xpath = etree.XPath("//label[@for=$id]|//x:label[@for=$id]",
                            namespaces={'x':XHTML_NAMESPACE})
 _archive_re = re.compile(r'[^ ]+')
@@ -510,14 +511,12 @@ class HtmlMixin:
                     ## doesn't have a valuetype="ref" (which seems to be the norm)
                     ## http://www.w3.org/TR/html401/struct/objects.html#adef-valuetype
                     yield (el, 'value', el.get('value'), 0)
-            elif tag == 'style' and el.text:
+            elif tag == 'style' and (text_content := el.text):
                 urls = [
                     # (start_pos, url)
                     _unquote_match(match.group(1), match.start(1))[::-1]
-                    for match in _iter_css_urls(el.text)
-                    ] + [
-                    (match.start(1), match.group(1))
-                    for match in _iter_css_imports(el.text)
+                    for matches in (_iter_css_urls(text_content), _iter_css_imports(text_content))
+                    for match in matches
                     ]
                 if urls:
                     # sort by start pos to bring both match sets back into order
