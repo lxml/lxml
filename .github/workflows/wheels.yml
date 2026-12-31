@@ -172,7 +172,7 @@ jobs:
           platforms: all
 
       - name: ccache
-        uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         if: runner.os == 'Linux' || runner.os == 'macOS'
         with:
           max-size: 100M
@@ -199,7 +199,7 @@ jobs:
 
       - name: Build old-ABI PyPy wheel
         if: startsWith(matrix.only, 'pp')
-        uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # stick to v4.3.5 !
+        uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # stick to v4.3.5 !
         with:
           only: ${{ matrix.only }}
 
@@ -350,7 +350,7 @@ jobs:
           exit ${RESULT_CODE}
 
       - name: Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         if: github.ref_type == 'tag'
         with:
           files: |
