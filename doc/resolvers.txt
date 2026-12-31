@@ -285,7 +285,11 @@ with ``exsl:document``, disable the access control mechanisms completely by pass
 
 There are a few things to keep in mind:
 
-* XSL parsing (``xsl:import``, etc.) is not affected by this mechanism
+* ``read_file`` and ``read_network`` also apply while compiling the
+  stylesheet: ``xsl:include`` and ``xsl:import`` references to files or
+  network URLs are rejected if the corresponding access is denied.
+  References that a custom resolver answers are not affected, since the
+  resolver is application code that decides for itself.
 * ``read_file=False`` does not imply ``write_file=False``, all controls are
   independent.
 * ``read_file`` only applies to files in the file system.  Any other scheme

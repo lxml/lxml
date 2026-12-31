@@ -48,6 +48,12 @@ LIBXSLT_VERSION = __unpackIntVersion(xslt.xsltLibxsltVersion)
 cdef class _XSLTResolverContext(_ResolverContext):
     cdef xmlDoc* _c_style_doc
     cdef _BaseParser _parser
+    # Compile-time (xsl:include/xsl:import) read access, mirroring the
+    # read_file/read_network options of XSLTAccessControl.  The libxslt
+    # security preferences only govern transformation-time I/O, so the
+    # stylesheet loader below enforces these while parsing.
+    cdef bint _allow_read_file
+    cdef bint _allow_read_network
 
     @cython.final
     cdef _XSLTResolverContext _copy(self):
@@ -55,6 +61,8 @@ cdef class _XSLTResolverContext(_ResolverContext):
         context = _XSLTResolverContext()
         _initXSLTResolverContext(context, self._parser)
         context._c_style_doc = self._c_style_doc
+        context._allow_read_file = self._allow_read_file
+        context._allow_read_network = self._allow_read_network
         return context
 
 
@@ -63,6 +71,8 @@ cdef _initXSLTResolverContext(_XSLTResolverContext context,
     _initResolverContext(context, parser.resolvers)
     context._parser = parser
     context._c_style_doc = NULL
+    context._allow_read_file = True
+    context._allow_read_network = True
 
 
 cdef xmlDoc* _xslt_resolve_from_python(const_xmlChar* c_uri, void* c_context,
@@ -129,6 +139,45 @@ cdef void _xslt_store_resolver_exception(const_xmlChar* c_uri, void* context,
         return  # and swallow any further exceptions
 
 
+cdef bint _xslt_stylesheet_read_denied(_XSLTResolverContext context,
+                                       const_xmlChar* c_uri) noexcept with gil:
+    """Whether access control forbids loading an included/imported
+    stylesheet from ``c_uri`` through the default document loader.
+
+    Only the schemes the default loader would read from the file system
+    or the network are classified.  Other schemes are left to custom
+    resolvers, which are application code and make their own decision.
+    """
+    cdef bytes uri
+    cdef bytes scheme
+    try:
+        uri = _decodeFilename(c_uri).encode('utf-8', 'surrogateescape').lower()
+    except Exception:
+        return False
+    if uri.startswith(b'string://__string__xslt__/'):
+        # Relative reference against the fake base URL of a stylesheet
+        # that was parsed from a string: a file system access.
+        return not context._allow_read_file
+    scheme = uri.split(b':', 1)[0] if b':' in uri else b''
+    if scheme in (b'http', b'https', b'ftp'):
+        return not context._allow_read_network
+    if scheme in (b'', b'file') or len(scheme) == 1 or b'/' in scheme or b'\\' in scheme:
+        # No scheme (plain or relative path) or a file: URL.  A '/'
+        # before any ':' also means this is a path, not a scheme.
+        return not context._allow_read_file
+    return False
+
+
+cdef void _xslt_store_access_denied(const_xmlChar* c_uri, void* context) noexcept with gil:
+    try:
+        message = f"read rights for {_decodeFilename(c_uri)} denied"
+        (<_XSLTResolverContext>context)._store_exception(
+            XSLTParseError(message))
+    except BaseException as e:
+        (<_XSLTResolverContext>context)._store_exception(e)
+    finally:
+        return  # and swallow any further exceptions
+
 cdef xmlDoc* _xslt_doc_loader(const_xmlChar* c_uri, tree.xmlDict* c_dict,
                               int parse_options, void* c_ctxt,
                               xslt.xsltLoadType c_type) noexcept nogil:
@@ -153,6 +202,16 @@ cdef xmlDoc* _xslt_doc_loader(const_xmlChar* c_uri, tree.xmlDict* c_dict,
             c_uri, c_dict, parse_options, c_ctxt, c_type)
 
     c_doc = _xslt_resolve_from_python(c_uri, c_pcontext, parse_options, &error)
+    if c_doc is NULL and not error and c_type == xslt.XSLT_LOAD_STYLESHEET \
+            and _xslt_stylesheet_read_denied(
+                <_XSLTResolverContext>c_pcontext, c_uri):
+        # xsl:include/xsl:import resolution happens while compiling the
+        # stylesheet, before the libxslt security preferences apply.
+        # Enforce read_file/read_network here so that an explicit
+        # XSLTAccessControl also covers compile-time stylesheet loads.
+        # Custom resolvers above already had their chance to answer.
+        _xslt_store_access_denied(c_uri, c_pcontext)
+        return NULL
     if c_doc is NULL and not error:
         c_doc = XSLT_DOC_DEFAULT_LOADER(
             c_uri, c_dict, parse_options, c_ctxt, c_type)
@@ -406,6 +465,11 @@ cdef class XSLT:
         self._error_log = _ErrorLog()
         self._xslt_resolver_context = _XSLTResolverContext()
         _initXSLTResolverContext(self._xslt_resolver_context, doc._parser)
+        if access_control is not None:
+            self._xslt_resolver_context._allow_read_file = \
+                self._access_control._optval(xslt.XSLT_SECPREF_READ_FILE) is not False
+            self._xslt_resolver_context._allow_read_network = \
+                self._access_control._optval(xslt.XSLT_SECPREF_READ_NETWORK) is not False
         # keep a copy in case we need to access the stylesheet via 'document()'
         self._xslt_resolver_context._c_style_doc = _copyDoc(c_doc, 1)
         c_doc._private = <python.PyObject*>self._xslt_resolver_context
