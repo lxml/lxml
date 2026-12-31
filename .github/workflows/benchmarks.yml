@@ -8,7 +8,6 @@ on:
       - 'requirements.txt'
       - 'benchmark-requirements.txt'
       - '.github/workflows/benchmarks.yml'
-      - '.github/workflows/cache_libs.yml'
       - setup*.py
       - build*.py
   pull_request:
@@ -18,7 +17,6 @@ on:
       - 'requirements.txt'
       - 'benchmark-requirements.txt'
       - '.github/workflows/benchmarks.yml'
-      - '.github/workflows/cache_libs.yml'
       - setup*.py
       - build*.py
   workflow_dispatch:
@@ -32,15 +30,7 @@ permissions:
 
 
 jobs:
-  cache_libs:
-    uses: ./.github/workflows/cache_libs.yml
-    secrets: inherit
-    with:
-      LIBXML2_VERSION: "2.14.6"
-      LIBXSLT_VERSION: "1.1.43"
-
   benchmarks:
-    needs: [ cache_libs ]
     runs-on: ubuntu-latest
 
     # The benchmarks are currently inconclusive and take a very long time to run.
@@ -53,10 +43,10 @@ jobs:
       CCACHE_COMPRESSLEVEL: 5
       STATIC_DEPS: true
       LXML_CSTD: c11
-      ZLIB_VERSION: ${{ needs.cache_libs.outputs.ZLIB_VERSION }}
-      LIBICONV_VERSION: ${{ needs.cache_libs.outputs.LIBICONV_VERSION }}
-      LIBXML2_VERSION: ${{ needs.cache_libs.outputs.LIBXML2_VERSION }}
-      LIBXSLT_VERSION: ${{ needs.cache_libs.outputs.LIBXSLT_VERSION }}
+      ZLIB_VERSION: "1.4"
+      LIBICONV_VERSION: "1.19"
+      LIBXML2_VERSION: "2.14.6"
+      LIBXSLT_VERSION: "1.1.43"
 
     steps:
       - name: Checkout repo
@@ -74,7 +64,8 @@ jobs:
           key: ${{ runner.os }}-benchmarks-${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}
 
       - name: Cache [libs]
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache-libs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: env.STATIC_DEPS
         with:
           path: |
@@ -82,6 +73,12 @@ jobs:
             libs/*.gz
             libs/*.zip
           key: libs-${{ runner.os }}--${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}-${{ env.LIBICONV_VERSION }}-${{ env.ZLIB_VERSION }}
+
+      - name: Download libraries
+        if: env.STATIC_DEPS && steps.cache-libs.outputs.cache-hit != 'true'
+        env:
+          GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 buildlibxml.py --download-only
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

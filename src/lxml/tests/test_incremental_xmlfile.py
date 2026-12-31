@@ -469,6 +469,14 @@ class TempPathXmlFileTestCase(_XmlFileTestCaseBase):
         self._tmpfile.seek(0)
         return etree.parse(self._tmpfile)
 
+    @skipIf(not os.path.exists('/dev/full'), "needs /dev/full")
+    def test_write_disk_full(self):
+        # Writing to /dev/full fails with ENOSPC.  The small output stays in the
+        # output buffer until the file gets closed.
+        with self.assertRaises(etree.SerialisationError):
+            with etree.xmlfile('/dev/full') as xf:
+                xf.write(etree.Element('test'))
+
     @skipIf(True, "temp file behaviour is too platform specific here")
     def test_buffering(self):
         pass
