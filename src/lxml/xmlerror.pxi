@@ -235,13 +235,17 @@ cdef class _BaseErrorLog:
 
     @cython.final
     cdef int _receive(self, const xmlerror.xmlError* error) except -1:
-        cdef bint is_error
         cdef _LogEntry entry
-        cdef _BaseErrorLog global_log
         entry = _LogEntry.__new__(_LogEntry)
         entry._setError(error)
-        is_error = error.level == xmlerror.XML_ERR_ERROR or \
-                   error.level == xmlerror.XML_ERR_FATAL
+        self._receiveEntry(entry)
+
+    @cython.final
+    cdef int _receiveEntry(self, _LogEntry entry) except -1:
+        cdef bint is_error
+        cdef _BaseErrorLog global_log
+        is_error = entry.level == xmlerror.XML_ERR_ERROR or \
+                   entry.level == xmlerror.XML_ERR_FATAL
         global_log = _getThreadErrorLog(GLOBAL_ERROR_LOG)
         if global_log is not self:
             global_log.receive(entry)
@@ -254,21 +258,10 @@ cdef class _BaseErrorLog:
     @cython.final
     cdef int _receiveGeneric(self, int domain, int type, int level, long line,
                              message, filename) except -1:
-        cdef bint is_error
         cdef _LogEntry entry
-        cdef _BaseErrorLog global_log
         entry = _LogEntry.__new__(_LogEntry)
         entry._setGeneric(domain, type, level, line, message, filename)
-        is_error = level == xmlerror.XML_ERR_ERROR or \
-                   level == xmlerror.XML_ERR_FATAL
-        global_log = _getThreadErrorLog(GLOBAL_ERROR_LOG)
-        if global_log is not self:
-            global_log.receive(entry)
-            if is_error:
-                global_log.last_error = entry
-        self.receive(entry)
-        if is_error:
-            self.last_error = entry
+        self._receiveEntry(entry)
 
     @cython.final
     cdef _buildParseException(self, exctype, default_message):
@@ -697,6 +690,18 @@ cdef void _receiveError(void* c_log_handler, const xmlerror.xmlError* error) noe
     # no Python objects here, may be called without thread context !
     if __DEBUG:
         _forwardError(c_log_handler, error)
+
+
+cdef void _collectError(void* c_entries, const xmlerror.xmlError* error) noexcept with gil:
+    # Append the error to a list instead of passing it to the error logs, which can run
+    # any Python code.  Pass it to _forwardEntry() when that is safe.
+    cdef _LogEntry entry = _LogEntry.__new__(_LogEntry)
+    entry._setError(error)
+    (<list> c_entries).append(entry)
+
+
+cdef void _forwardEntry(_BaseErrorLog log_handler, _LogEntry entry) noexcept:
+    log_handler._receiveEntry(entry)
 
 
 cdef void _receiveXSLTError(void* c_log_handler, const char* msg, ...) noexcept nogil:
