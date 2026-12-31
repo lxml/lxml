@@ -842,6 +842,35 @@ class ETreeOnlyTestCase(HelperTestCase):
         tree2 = copy.deepcopy(tree1)
         self.assertEqual(xml, tostring(tree2))
 
+    def test_deepcopy_elementtree_trailing_siblings(self):
+        XML = self.etree.XML
+        tostring = self.etree.tostring
+        xml = b'<?a?><!--b--><test/><?c?><!--d--><?e?>'
+        tree1 = self.etree.ElementTree(XML(xml))
+        self.assertEqual(xml, tostring(tree1))
+
+        tree2 = copy.deepcopy(tree1)
+        self.assertEqual(xml, tostring(tree2))
+
+    def test_deepcopy_elementtree_dtd_after_xslt(self):
+        # An XSLT transformation unlinks the DTD of its input document from the
+        # children of the document, which keeps it as its internal subset.
+        XML = self.etree.XML
+        tostring = self.etree.tostring
+        tree1 = self.etree.ElementTree(XML(
+            b'<!-- comment --><!DOCTYPE test [\n<!ENTITY entity "tasty">\n]>\n<test/>'))
+        transform = self.etree.XSLT(XML(b'''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template match="/"><out/></xsl:template>
+</xsl:stylesheet>'''))
+        transform(tree1)
+        self.assertEqual(b'<!DOCTYPE test [\n<!ENTITY entity "tasty">\n]>\n<!-- comment --><test/>',
+                         tostring(tree1))
+
+        tree2 = copy.deepcopy(tree1)
+        self.assertEqual(tostring(tree1), tostring(tree2))
+        self.assertEqual('<!DOCTYPE test>', tree2.docinfo.doctype)
+
     def test_parse_remove_comments(self):
         fromstring = self.etree.fromstring
         tostring = self.etree.tostring
@@ -4943,6 +4972,32 @@ class ETreeOnlyTestCase(HelperTestCase):
         tree = etree.parse(BytesIO(xml))
         self.assertEqual(xml.replace(b'<!DOCTYPE root>', doctype_string),
                           etree.tostring(tree, doctype=doctype_string))
+
+    def test_doctype_external_id_with_gt_rejected(self):
+        etree = self.etree
+        tree = etree.parse(BytesIO(b'<!DOCTYPE root>\n<root/>'))
+        self.assertRaises(ValueError, setattr, tree.docinfo,
+                          'system_url', 'x><script>1</script>')
+        self.assertRaises(ValueError, setattr, tree.docinfo,
+                          'public_id', 'x><script>1</script>')
+        self.assertEqual(None, tree.docinfo.system_url)
+        self.assertEqual(None, tree.docinfo.public_id)
+
+    def test_doctype_external_id_with_gt_in_html_output(self):
+        etree = self.etree
+        for doctype, html_doctype in (
+                (b'<!DOCTYPE root SYSTEM "x><script>1</script>">',
+                 b'<!DOCTYPE root>'),
+                (b'<!DOCTYPE root PUBLIC "pub" "x><script>1</script>">',
+                 b'<!DOCTYPE root PUBLIC "pub">')):
+            tree = etree.parse(BytesIO(doctype + b'\n<root/>'))
+            self.assertEqual('x><script>1</script>', tree.docinfo.system_url)
+            # XML keeps it and reparses it as the same identifier.
+            self.assertEqual(doctype + b'\n<root/>', etree.tostring(tree))
+            # An HTML declaration cannot hold it, so only that identifier
+            # is left out.
+            self.assertEqual(html_doctype + b'\n<root></root>',
+                             etree.tostring(tree, method='html'))
 
     def test_xml_base(self):
         etree = self.etree
