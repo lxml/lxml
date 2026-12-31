@@ -148,6 +148,11 @@ in the system catalog:
 
   dtd = etree.DTD(external_id = "-//OASIS//DTD DocBook XML V4.2//EN")
 
+Like the parsers, the ``DTD`` class does not load the DTD or the external
+entities that it references over the network, unless the default parser
+allows it, e.g. after
+``etree.set_default_parser(etree.XMLParser(no_network=False))``.
+
 The DTD information is available as attributes on the DTD object. The method
 ``iterelements`` provides an iterator over the element declarations:
 

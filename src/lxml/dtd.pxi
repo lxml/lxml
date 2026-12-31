@@ -268,6 +268,20 @@ cdef class _DTDEntityDecl:
 ################################################################################
 # DTD
 
+cdef _ParserContext _newDtdImpliedContext(bint no_network):
+    cdef _ParserContext context = _ParserContext.__new__(_ParserContext)
+    _initParserContext(context, None, NULL)
+    context._no_network = no_network
+    return context
+
+# The implied parser contexts of DTD().  They have no resolvers: those would run under
+# lxml_document_loader, where creating a DTD or XSLT object would wait for its lock
+# forever.  So nothing changes these contexts while they are in use, and all threads
+# can share them.
+cdef _ParserContext _DTD_NO_NETWORK_CONTEXT = _newDtdImpliedContext(True)
+cdef _ParserContext _DTD_NETWORK_CONTEXT = _newDtdImpliedContext(False)
+
+
 cdef class DTD(_Validator):
     """DTD(self, file=None, external_id=None)
     A DTD validator.
@@ -275,31 +289,46 @@ cdef class DTD(_Validator):
     Can load from filesystem directly given a filename or file-like object.
     Alternatively, pass the keyword parameter ``external_id`` to load from a
     catalog.
+
+    The ``no_network`` option of the default parser applies to the DTD and
+    to the external entities that it references.
     """
     cdef tree.xmlDtd* _c_dtd
 
     def __init__(self, file=None, *, external_id=None):
+        cdef _ParserContext implied_context
         if self._c_dtd is not NULL:
             raise RuntimeError("Repeated call to DTD.__init__()")
 
         _Validator.__init__(self)
-        if file is not None:
-            file = _getFSPathOrObject(file)
-            if _isStringOrByteArray(file):
-                file = _encodeFilename(file)
-                with self._error_log, lxml_document_loader:
-                    self._c_dtd = xmlparser.xmlParseDTD(NULL, _xcstr(file))
-            elif hasattr(file, 'read'):
-                with lxml_document_loader:
-                    self._c_dtd = _parseDtdFromFilelike(file)
-            else:
-                raise DTDParseError, "file must be a filename, file-like or path-like object"
-        elif external_id is not None:
-            external_id_utf = _utf8(external_id)
-            with self._error_log, lxml_document_loader:
-                self._c_dtd = xmlparser.xmlParseDTD(<const_xmlChar*>external_id_utf, NULL)
+        # libxml2 loads the DTD and its external entities with a parser context of its
+        # own, which lacks the XML_PARSE_NONET option of lxml's parsers.  Push an implied
+        # parser context that applies the no_network option of the default parser.
+        if __GLOBAL_PARSER_CONTEXT.getDefaultParser()._parse_options & xmlparser.XML_PARSE_NONET:
+            implied_context = _DTD_NO_NETWORK_CONTEXT
         else:
-            raise DTDParseError, "either filename or external ID required"
+            implied_context = _DTD_NETWORK_CONTEXT
+        __GLOBAL_PARSER_CONTEXT.pushImpliedContext(implied_context)
+        try:
+            if file is not None:
+                file = _getFSPathOrObject(file)
+                if _isStringOrByteArray(file):
+                    file = _encodeFilename(file)
+                    with self._error_log, lxml_document_loader:
+                        self._c_dtd = xmlparser.xmlParseDTD(NULL, _xcstr(file))
+                elif hasattr(file, 'read'):
+                    with lxml_document_loader:
+                        self._c_dtd = _parseDtdFromFilelike(file)
+                else:
+                    raise DTDParseError, "file must be a filename, file-like or path-like object"
+            elif external_id is not None:
+                external_id_utf = _utf8(external_id)
+                with self._error_log, lxml_document_loader:
+                    self._c_dtd = xmlparser.xmlParseDTD(<const_xmlChar*>external_id_utf, NULL)
+            else:
+                raise DTDParseError, "either filename or external ID required"
+        finally:
+            __GLOBAL_PARSER_CONTEXT.popImpliedContext()
 
         if self._c_dtd is NULL:
             raise DTDParseError(

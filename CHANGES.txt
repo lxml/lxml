@@ -195,6 +195,13 @@ Bugs fixed
 * GH#623: ``lxml.html.fragment_fromstring()`` lost the ``base_url`` when creating a new parent tag.
   Patch by Tugay Abdullazade.
 
+* ``DTD()`` loaded the DTD and the external entities that it references over the network
+  with libxml2 versions that support HTTP (before 2.15), although lxml's parsers forbid network
+  access by default (``no_network=True``).  It now applies the ``no_network`` option of the
+  default parser to these loads.  To allow network access, set a default parser that allows it,
+  e.g. ``etree.set_default_parser(etree.XMLParser(no_network=False))``.
+  Patch by Pierre-Yves Le Borgne.
+
 * GH#557: Attribute names set on HTML elements (``.set()``, ``.attrib`` and the ``attrib`` argument of
   ``Element()``/``SubElement()``) were not validated and could inject arbitrary markup into the
   serialised output.  HTML attribute names containing ``=`` are also rejected now, here and in ``htmlfile``.
