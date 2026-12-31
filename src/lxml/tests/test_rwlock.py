@@ -1,3 +1,5 @@
+import faulthandler
+import sys
 import threading
 import time
 import unittest
@@ -325,6 +327,47 @@ class RWLockTest(unittest.TestCase):
             writer.join()
 
         self.run_bounded(upgrade)
+        self.assertEqual(0, lock.reader_count)
+
+    def test_lock_update_between_upgrades(self):
+        # A thread that waits for the update lock waits for the upgrade of another thread to
+        # end, but not for the next one, even if that follows immediately.
+        lock = RWLock()
+        rounds = 5
+        results = []
+
+        def upgrade_twice(upgraded, tried_again):
+            with lock.read_lock():
+                with lock.write_lock():
+                    upgraded.set()
+                    while not lock.update_lock_wanted:
+                        time.sleep(0.001)
+                    # CPython passes a mutex on to a thread that waited for more than 1 ms.
+                    time.sleep(0.01)
+                try:
+                    with lock.write_lock():
+                        results.append("upgraded again")
+                except RuntimeError:
+                    results.append("upgrade failed")
+                tried_again.set()
+
+        def update(upgraded, tried_again):
+            upgraded.wait()
+            with lock.update_lock():
+                tried_again.wait()
+                results.append("updated")
+
+        # (Also stops this process if a thread spins without releasing the GIL.)
+        faulthandler.dump_traceback_later(60, exit=True, file=sys.__stderr__)
+        try:
+            for _ in range(rounds):
+                events = threading.Event(), threading.Event()
+                with self.run_threads(partial(upgrade_twice, *events), partial(update, *events)):
+                    pass
+        finally:
+            faulthandler.cancel_dump_traceback_later()
+        self.assertEqual(["upgrade failed", "updated"] * rounds, results)
+        self.assertFalse(lock.update_lock_wanted)
         self.assertEqual(0, lock.reader_count)
 
     @assert_perf_counters(read_acquired=None, update_acquired=1, write_acquired=3,

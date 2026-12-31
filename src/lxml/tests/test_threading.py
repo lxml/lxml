@@ -3,10 +3,12 @@ Tests for thread usage in lxml.etree.
 """
 
 
+import faulthandler
 import os
 import re
 import sys
 import tempfile
+import time
 import unittest
 import threading
 import warnings
@@ -631,6 +633,58 @@ class ThreadingTestCase(HelperTestCase):
         self.assertEqual([False, False], results)
         self.assertEqual(3, len(set(ids[:3])))
         self.assertEqual(ids[:3], ids[3:])
+
+    def test_thread_xslt_while_init_transforms_twice(self):
+        # The _init() method of an element runs while its thread reads the document, so that
+        # transformations in there upgrade the read lock.  Another thread that transforms a
+        # document of the same parser waits for the first one to end, and must not stop this
+        # thread when the second one follows immediately.
+        etree = self.etree
+        transforming = threading.Event()
+
+        def take_time(context):
+            transforming.set()
+            # CPython passes a mutex on to a thread that waited for more than 1 ms.
+            time.sleep(0.01)
+            return 'done'
+
+        transform = etree.XSLT(etree.XML(b'''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:test="testns">
+  <xsl:output method="text"/>
+  <xsl:template match="/"><xsl:value-of select="test:take-time()"/></xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'take-time'): take_time})
+        results = []
+
+        class TransformingElement(etree.ElementBase):
+            def _init(self):
+                if self.tag == 'child':
+                    tree = self.getroottree()
+                    transform(tree)
+                    try:
+                        transform(tree)
+                    except RuntimeError:
+                        pass  # The other thread took the lock before.
+
+        parser = etree.XMLParser()
+        parser.set_element_class_lookup(
+            etree.ElementDefaultClassLookup(element=TransformingElement))
+        root, other = [etree.XML('<root><child/></root>', parser) for _ in range(2)]
+
+        def transform_other():
+            transforming.wait()
+            results.append(str(transform(other)))
+
+        thread = threading.Thread(target=transform_other)
+        # (Also stops this process if a thread spins without releasing the GIL.)
+        faulthandler.dump_traceback_later(60, exit=True, file=sys.__stderr__)
+        try:
+            thread.start()
+            self.assertEqual('child', root[0].tag)
+            thread.join()
+        finally:
+            faulthandler.cancel_dump_traceback_later()
+        self.assertEqual(['done'], results)
 
     def test_thread_xslt_extensions_concurrent_readers(self):
         # Transformations with extension functions let other threads read their input documents

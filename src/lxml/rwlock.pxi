@@ -347,6 +347,7 @@ cdef enum:
     # a thread claimed (or is about to claim) the lock for its upgrade, or holds the update lock
     UPGRADE_ACTIVE = 1
     UPGRADE_ENDING = 2  # the upgrading thread is releasing the claim
+    UPGRADE_WANTED = 4  # added to the state while a thread waits for the update lock
 
 
 @cython.final
@@ -759,7 +760,8 @@ cdef class RWLock:
         writer (which blocks new readers and makes writers wait for the end of the upgrade),
         and wait only for the other readers.  This is impossible if another thread already
         claimed the lock (a writer, or another reading thread that upgrades), because that
-        thread waits for the read lock of this one => return 1.
+        thread waits for the read lock of this one => return 1.  A thread that waits for the
+        update lock goes first, since it would otherwise wait as long as others upgrade.
         """
         cdef nonatomic_int state = UPGRADE_NONE
         cdef nonatomic_int readers
@@ -767,12 +769,13 @@ cdef class RWLock:
         cdef bint reserved = load_relaxed(&self._update_owner) == my_lock_id
 
         while not reserved and not atomic_compare_exchange(&self._upgrade_state, &state, UPGRADE_ACTIVE):
-            if state == UPGRADE_ACTIVE:
+            if state & UPGRADE_ACTIVE:
                 # Another reading thread upgrades and waits for our read lock,
                 # or holds the update lock and may do so.
                 inc_perf_counter(&self._perf_counters.write_upgrade_conflict)
                 return 1
-            # The last upgrade is ending, which does not wait for anything.
+            # The last upgrade is ending, or a thread is about to take the update lock.
+            # Neither waits for anything.
             state = UPGRADE_NONE
             yield_gil()
 
@@ -873,15 +876,16 @@ cdef class RWLock:
         self._writer_lock.acquire()
 
         # Reserve the upgrade.  An upgrade of a reading thread that is in progress does not wait
-        # for this thread, which does not read yet => wait for it to end.
-        state = UPGRADE_NONE
+        # for this thread, which does not read yet => keep out others and wait for it to end.
+        atomic_add(&self._upgrade_state, UPGRADE_WANTED)
+        state = UPGRADE_WANTED
         while not atomic_compare_exchange(&self._upgrade_state, &state, UPGRADE_ACTIVE):
-            if state == UPGRADE_ACTIVE:
+            if state == UPGRADE_WANTED + UPGRADE_ACTIVE:
                 self._upgrade_lock.acquire()
                 self._upgrade_lock.release()
-            else:
-                yield_gil()
-            state = UPGRADE_NONE
+            # The upgrading thread may need the GIL, or a garbage collection may stop it.
+            yield_gil()
+            state = UPGRADE_WANTED
 
         # Nothing can claim the lock now, so the read lock does not wait.  It is not recorded
         # like other read locks, so that the upgrade always knows it (and cannot fail).

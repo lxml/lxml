@@ -44,6 +44,10 @@ cdef class _RWLock:
         return atomic_load(&self._lock._perf_counters.write_wait_on_update)
 
     @property
+    def update_lock_wanted(self) -> bool:
+        return bool(atomic_load(&self._lock._upgrade_state) & UPGRADE_WANTED)
+
+    @property
     def lock_thread_id(self):
         return load_relaxed(&self._lock._write_locked_id) - 1
 
