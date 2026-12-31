@@ -474,6 +474,20 @@ class ETreeXPathTestCase(HelperTestCase):
         self.assertEqual(element.tag, r[0].tag)
         self.assertEqual(element[0].tag, r[0][0].tag)
 
+    def test_xpath_extension_changes_variable_document(self):
+        # With extension functions, the evaluation locks the documents of the variables
+        # for writing, like the context document, so that the functions can change them.
+        root = etree.XML('<a/>', etree.XMLParser())
+        other = etree.XML('<b/>', etree.XMLParser())
+
+        def change(context):
+            other.set('changed', 'yes')
+            return other.get('changed')
+
+        self.assertEqual('yes1', root.xpath(
+            'concat(t:change(), count($v))', v=other, namespaces={'t': 'testns'},
+            extensions={('testns', 'change'): change}))
+
     def test_xpath_extensions_mix(self):
         x = self.parse('<a attr="true"><test/></a>')
 
@@ -620,6 +634,15 @@ class ETreeXPathExsltTestCase(HelperTestCase):
             're:match(string(/a), "(b)(c)")',
             namespaces={'re': 'http://exslt.org/regular-expressions'})
         self.assertEqual(['match'] * 3, [match.tag for match in matches])
+        self.assertEqual(['bc', 'b', 'c'], [match.text for match in matches])
+
+    def test_xpath_exslt_regexp_match_with_variable(self):
+        # The evaluation read-locks the document of the variable, which comes from
+        # the default parser of the thread, like the matches of re:match().
+        root = etree.XML('<a/>', etree.XMLParser())
+        matches = root.xpath(
+            're:match(string($v), "(b)(c)")', v=etree.XML('<b>abc</b>'),
+            namespaces={'re': 'http://exslt.org/regular-expressions'})
         self.assertEqual(['bc', 'b', 'c'], [match.text for match in matches])
 
 

@@ -14,6 +14,44 @@ from queue import Queue, Empty
 from .common_imports import etree, HelperTestCase, BytesIO, IS_FT_PYTHON, IS_PYPY
 
 
+class WriterDuringCallbacks:
+    """A callback that starts 'write' in another thread when it is first called,
+    and counts the later calls after the writer has finished, i.e. those that it
+    did not wait for.
+    """
+    def __init__(self, write):
+        self._write = write
+        self._thread = None
+        self._started = threading.Event()
+        self._finished = threading.Event()
+        self._error = None
+        self.calls_after_writer = 0
+
+    def __call__(self, *args):
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run)
+            self._thread.start()
+            self._started.wait()
+        elif self._finished.is_set():
+            self.calls_after_writer += 1
+        return True
+
+    def _run(self):
+        self._started.set()
+        try:
+            self._write()
+        except BaseException as exc:
+            self._error = exc
+        finally:
+            self._finished.set()
+
+    def join(self):
+        if self._thread is not None:
+            self._thread.join()
+        if self._error is not None:
+            raise self._error
+
+
 class ThreadingTestCase(HelperTestCase):
     """Threading tests"""
     etree = etree
@@ -467,6 +505,58 @@ class ThreadingTestCase(HelperTestCase):
                 thread.join()
         self.assertEqual(['child', 'child'], result)
         self.assertEqual('yes', root.get('written'))
+
+    # libxml2 reads the trees of the documents of element variables without the GIL, so
+    # threads that change them must wait for the evaluation, also when they do not share
+    # the lock of the context document (documents of other parsers).
+
+    def test_thread_writer_of_xpath_variable_document_waits(self):
+        XML, XMLParser = self.etree.XML, self.etree.XMLParser
+        root = XML('<a/>', XMLParser())
+        other = XML('<b>' + '<c/>' * 100 + '</b>', XMLParser())
+        writer = WriterDuringCallbacks(lambda: other.set('written', 'yes'))
+        try:
+            count = root.xpath(
+                'count($v/*[t:check()])', v=other, namespaces={'t': 'testns'},
+                extensions={('testns', 'check'): writer})
+        finally:
+            writer.join()
+        self.assertEqual(100, count)
+        self.assertEqual(0, writer.calls_after_writer)
+        self.assertEqual('yes', other.get('written'))
+
+    def test_thread_writer_of_xpath_variable_document_waits_without_extensions(self):
+        # Without extension functions, the parser of the context document looks up the
+        # element class of each copy of the result elements while the locks are held.
+        XML, XMLParser = self.etree.XML, self.etree.XMLParser
+        other = XML('<b>' + '<c/>' * 100 + '</b>', XMLParser())
+        writers = []
+
+        class Lookup(self.etree.CustomElementClassLookup):
+            def lookup(self, node_type, document, namespace, name):
+                if writers and name == 'c':
+                    writers[0]()
+                return None
+
+        parser = XMLParser()
+        parser.set_element_class_lookup(Lookup())
+        root = XML('<a/>', parser)
+        evaluators = {
+            'Element.xpath()': lambda: root.xpath('$v/*', v=other),
+            'ElementTree.xpath()': lambda: root.getroottree().xpath('$v/*', v=other),
+            'XPath()': lambda: self.etree.XPath('$v/*')(root, v=other),
+        }
+        for name, evaluate in evaluators.items():
+            with self.subTest(name):
+                writers.append(WriterDuringCallbacks(lambda: other.set('written', name)))
+                try:
+                    result = evaluate()
+                finally:
+                    writer = writers.pop()
+                    writer.join()
+                self.assertEqual(['c'] * 100, [el.tag for el in result])
+                self.assertEqual(0, writer.calls_after_writer)
+                self.assertEqual(name, other.get('written'))
 
     def test_thread_create_xslt(self):
         XML = self.etree.XML
