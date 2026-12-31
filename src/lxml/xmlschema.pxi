@@ -22,6 +22,79 @@ cdef XPath _check_for_default_attributes = XPath(
     "boolean(//xs:attribute[@default or @fixed][1])",
     namespaces={'xs': 'http://www.w3.org/2001/XMLSchema'})
 
+# Validating values of these built-in types adds the attributes that hold them to the
+# ID and IDREF tables of the validated document, or changes their attribute type.
+cdef frozenset _ID_TYPE_NAMES = frozenset({'ID', 'IDREF', 'IDREFS', 'ENTITY', 'ENTITIES'})
+
+
+cdef bint _refersToIdType(xmlNode* c_element, tree.xmlAttr* c_attr) except -1:
+    """Check if the attribute value contains the name of one of the types in _ID_TYPE_NAMES.
+    """
+    cdef const_char* c_value
+    cdef xmlNode* c_text = c_attr.children
+    if c_text is NULL:
+        return False
+    if c_text.next is NULL and c_text.type == tree.XML_TEXT_NODE:
+        c_value = <const_char*>c_text.content
+        if c_value is NULL or (cstring_h.strstr(c_value, "ID") is NULL and
+                               cstring_h.strstr(c_value, "ENTIT") is NULL):
+            return False
+    for qname in _attributeValue(c_element, c_attr).split():
+        if qname.rpartition(':')[2] in _ID_TYPE_NAMES:
+            return True
+    return False
+
+
+cdef bint _xmlSchemaUsesIdTypes(xmlDoc* c_doc) except -1:
+    """Check if the schema document refers to one of the built-in types in _ID_TYPE_NAMES,
+    from which all its types with ID semantics derive.
+
+    Included or imported schema documents are out of reach, so assume that they do.
+    """
+    cdef tree.xmlAttr* c_attr
+    cdef xmlNode* c_node = tree.xmlDocGetRootElement(c_doc)
+    tree.BEGIN_FOR_EACH_ELEMENT_FROM(c_node, c_node, 1)
+    if _tagMatches(c_node, <const_xmlChar*>"http://www.w3.org/2001/XMLSchema", NULL):
+        if (tree.xmlStrEqual(c_node.name, <const_xmlChar*>"include") or
+                tree.xmlStrEqual(c_node.name, <const_xmlChar*>"import") or
+                tree.xmlStrEqual(c_node.name, <const_xmlChar*>"redefine") or
+                tree.xmlStrEqual(c_node.name, <const_xmlChar*>"override")):
+            return True
+        c_attr = c_node.properties
+        while c_attr is not NULL:
+            if c_attr.ns is NULL and (
+                    tree.xmlStrEqual(c_attr.name, <const_xmlChar*>"type") or
+                    tree.xmlStrEqual(c_attr.name, <const_xmlChar*>"base") or
+                    tree.xmlStrEqual(c_attr.name, <const_xmlChar*>"itemType") or
+                    tree.xmlStrEqual(c_attr.name, <const_xmlChar*>"memberTypes")):
+                if _refersToIdType(c_node, c_attr):
+                    return True
+            c_attr = c_attr.next
+    tree.END_FOR_EACH_ELEMENT_FROM(c_node)
+    return False
+
+
+cdef void _markAttributesAsIds(xmlNode* c_node) noexcept nogil:
+    """Set the type of all attributes of the element to ID until _restoreAttributeTypes().
+
+    Validation adds the values of 'xs:ID' attributes to the ID table of the document, and
+    rejects those that are already in it.  It does neither for attributes of this type.
+    """
+    cdef tree.xmlAttr* c_attr = c_node.properties
+    while c_attr is not NULL:
+        c_attr._private = <void*> (<size_t> c_attr.atype + 1)
+        c_attr.atype = tree.XML_ATTRIBUTE_ID
+        c_attr = c_attr.next
+
+
+cdef void _restoreAttributeTypes(xmlNode* c_node) noexcept nogil:
+    cdef tree.xmlAttr* c_attr = c_node.properties
+    while c_attr is not NULL:
+        if c_attr._private is not NULL:  # otherwise, the validation added it as a default
+            c_attr.atype = <tree.xmlAttributeType> (<size_t> c_attr._private - 1)
+            c_attr._private = NULL
+        c_attr = c_attr.next
+
 
 cdef class XMLSchema(_Validator):
     """XMLSchema(self, etree=None, file=None)
@@ -37,10 +110,12 @@ cdef class XMLSchema(_Validator):
     cdef _Document _doc
     cdef bint _has_default_attributes
     cdef bint _add_attribute_defaults
+    cdef bint _uses_id_types
 
     def __cinit__(self):
         self._has_default_attributes = True # play it safe
         self._add_attribute_defaults = False
+        self._uses_id_types = True  # play it safe
 
     def __init__(self, etree=None, *, file=None, bint attribute_defaults=False):
         if self._c_schema is not NULL:
@@ -48,6 +123,7 @@ cdef class XMLSchema(_Validator):
 
         cdef xmlschema.xmlSchemaParserCtxt* parser_ctxt
         cdef xmlDoc* c_doc
+        cdef _ParserContext implied_context
 
         self._add_attribute_defaults = attribute_defaults
         _Validator.__init__(self)
@@ -81,23 +157,27 @@ cdef class XMLSchema(_Validator):
             parser_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>self._error_log)
 
         try:
-            if self._doc is not None:
-                # calling xmlSchemaParse on a schema with imports or
-                # includes will cause libxml2 to create an internal
-                # context for parsing, so push an implied context to route
-                # resolve requests to the document's parser
-                __GLOBAL_PARSER_CONTEXT.pushImpliedContextFromParser(self._doc._parser)
+            # calling xmlSchemaParse on a schema with imports or
+            # includes will cause libxml2 to create an internal
+            # context for parsing, so push an implied context to route
+            # resolve requests to the document's parser (the default parser
+            # for a file name), which also decides about network access.
+            __GLOBAL_PARSER_CONTEXT.pushImpliedContextFromParser(
+                self._doc._parser if self._doc is not None
+                else __GLOBAL_PARSER_CONTEXT.getDefaultParser())
 
             with nogil:
                 old_resource_loader = _register_xmlschema_resource_loader(parser_ctxt)
                 self._c_schema = xmlschema.xmlSchemaParse(parser_ctxt)
                 _reset_resource_loader(old_resource_loader)
 
-            if self._doc is not None:
-                __GLOBAL_PARSER_CONTEXT.popImpliedContext()
+            implied_context = __GLOBAL_PARSER_CONTEXT.popImpliedContext()
 
         finally:
             xmlschema.xmlSchemaFreeParserCtxt(parser_ctxt)
+
+        # Raise the exception of a failed resolver here, not in the next run of the parser.
+        implied_context._raise_if_stored()
 
         if self._c_schema is NULL:
             raise XMLSchemaParseError(
@@ -107,6 +187,7 @@ cdef class XMLSchema(_Validator):
 
         if self._doc is not None:
             self._has_default_attributes = _check_for_default_attributes(self._doc)
+            self._uses_id_types = _xmlSchemaUsesIdTypes(self._doc._c_doc)
         self._add_attribute_defaults = attribute_defaults and self._has_default_attributes
 
     def __dealloc__(self):
@@ -122,12 +203,14 @@ cdef class XMLSchema(_Validator):
         cdef xmlschema.xmlSchemaValidCtxt* valid_ctxt
         cdef _Document doc
         cdef _Element root_node
+        cdef xmlDoc* c_doc
         cdef xmlNode* c_node
-        cdef bint is_root
-        cdef _ErrorLog error_log
+        cdef bint in_place
+        cdef list errors = []
         cdef _LogEntry entry
         cdef int ret
         cdef bint add_attribute_defaults = self._add_attribute_defaults
+        cdef bint uses_id_types = self._uses_id_types
 
         assert self._c_schema is not NULL, "Schema instance not initialised"
         doc = _documentOrRaise(etree)
@@ -153,37 +236,48 @@ cdef class XMLSchema(_Validator):
                     valid_ctxt, xmlschema.XML_SCHEMA_VAL_VC_I_CREATE)
 
             self._error_log.clear()
-            # A sub-element is validated in its place, as the root of the validation.
-            is_root = tree.xmlDocGetRootElement(doc._c_doc) is c_node
-            # The errors of a sub-element get their paths in the validated tree.  They are
-            # collected in a log of this call to change them before other threads can see them.
-            error_log = self._error_log if is_root else _ErrorLog()
-            # Need a cast here because older libxml2 releases do not use 'const' in the functype.
-            xmlschema.xmlSchemaSetValidStructuredErrors(
-                valid_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>error_log)
+            # A sub-element is validated in its place, as the root of the validation, unless XPath
+            # or XSLT call this while it is in their fake root document (under the write lock).
+            in_place = (tree.xmlDocGetRootElement(doc._c_doc) is not c_node
+                        and not _isInFakeRootDoc(doc._c_doc, c_node))
+            # Need casts here because older libxml2 releases do not use 'const' in the functype.
+            if in_place:
+                # Change the paths of the errors to those in the validated tree before Python
+                # code or other threads can see them.
+                xmlschema.xmlSchemaSetValidStructuredErrors(
+                    valid_ctxt, <xmlerror.xmlStructuredErrorFunc> _collectError, <void*>errors)
+            else:
+                xmlschema.xmlSchemaSetValidStructuredErrors(
+                    valid_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>self._error_log)
 
             # Validation can add attributes and IDs, which use the names dict.
             names_dict = doc.lock_dict_owned()
             try:
+                c_doc = doc._c_doc if in_place else _fakeRootDoc(doc, c_node)
                 with nogil:
-                    if is_root:
-                        ret = xmlschema.xmlSchemaValidateDoc(valid_ctxt, doc._c_doc)
-                    else:
+                    if in_place:
+                        if uses_id_types:
+                            # Elements outside of the validated tree may have the ID of its root.
+                            _markAttributesAsIds(c_node)
                         ret = xmlschema.xmlSchemaValidateOneElement(valid_ctxt, c_node)
+                        if uses_id_types:
+                            _restoreAttributeTypes(c_node)
+                    else:
+                        ret = xmlschema.xmlSchemaValidateDoc(valid_ctxt, c_doc)
+                _destroyFakeDoc(doc._c_doc, c_doc)
             finally:
                 _unlockDictOwned(names_dict)
-            if not is_root:
-                _treeLogPaths(error_log, c_node)
-                for entry in error_log:
-                    self._error_log.receive(entry)
-                if error_log.last_error is not None:
-                    self._error_log.last_error = error_log.last_error
+            if in_place:
+                _rebaseTreeLogPaths(errors, c_node)
         finally:
             if add_attribute_defaults:
                 doc.unlock_write()
             else:
                 doc.unlock_read()
             xmlschema.xmlSchemaFreeValidCtxt(valid_ctxt)
+
+        for entry in errors:
+            _forwardEntry(self._error_log, entry)
 
         if ret == -1:
             raise XMLSchemaValidateError(

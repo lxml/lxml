@@ -303,11 +303,11 @@ cdef class _ParserDictionaryContext:
         context = self._findThreadParserContext()
         context._implied_parser_contexts.append(parser_context)
 
-    cdef int popImpliedContext(self) except -1:
-        "Pop the current implied context object."
+    cdef _ParserContext popImpliedContext(self):
+        "Pop the current implied context object and return it."
         cdef _ParserDictionaryContext context
         context = self._findThreadParserContext()
-        context._implied_parser_contexts.pop()
+        return context._implied_parser_contexts.pop()
 
 cdef _ParserDictionaryContext __GLOBAL_PARSER_CONTEXT = _ParserDictionaryContext()
 __GLOBAL_PARSER_CONTEXT.initMainParserContext()
@@ -319,12 +319,8 @@ __GLOBAL_PARSER_CONTEXT.initMainParserContext()
 # name of Python Py_UNICODE encoding as known to libxml2
 cdef const_char* _PY_UNICODE_ENCODING = NULL
 
-cdef extern from *:
-    """
-    #if defined(Py_LIMITED_API)
-        #define  Py_UNICODE wchar_t
-    #endif
-    """
+# Py_UNICODE is wchar_t since Python 3.3 and deprecated since Python 3.13.
+from libc.stddef cimport wchar_t
 
 cdef int _setupPythonUnicode() except -1:
     """Sets _PY_UNICODE_ENCODING to the internal encoding name of Python unicode
@@ -335,7 +331,7 @@ cdef int _setupPythonUnicode() except -1:
     cdef tree.xmlCharEncodingHandler* enchandler
     cdef Py_ssize_t l
     cdef const_char* enc
-    cdef Py_UNICODE *uchars = [c'<', c't', c'e', c's', c't', c'/', c'>']
+    cdef wchar_t *uchars = [c'<', c't', c'e', c's', c't', c'/', c'>']
     cdef const_xmlChar* buffer = <const_xmlChar*>uchars
     # apparently, libxml2 can't detect UTF-16 on some systems
     if (buffer[0] == c'<' and buffer[1] == c'\0' and
@@ -346,7 +342,7 @@ cdef int _setupPythonUnicode() except -1:
         enc = "UTF-16BE"
     else:
         # let libxml2 give it a try
-        enc = _findEncodingName(buffer, sizeof(Py_UNICODE) * 7)
+        enc = _findEncodingName(buffer, sizeof(wchar_t) * 7)
         if enc is NULL:
             # not my fault, it's YOUR broken system :)
             return 0
@@ -638,6 +634,7 @@ cdef xmlerror.xmlParserErrors _local_resource_loader_internal(
     cdef _ResolverContext context
     cdef xmlparser.xmlParserInput* c_input = NULL
     cdef _InputDocument doc_ref
+    cdef bint no_network = False
 
     # If there is no _ParserContext associated with the xmlParserCtxt passed,
     # see if the thread state object has an implied context.
@@ -669,9 +666,19 @@ cdef xmlerror.xmlParserErrors _local_resource_loader_internal(
             return xmlerror.XML_ERR_OK
 
     if c_input is NULL and __DEFAULT_ENTITY_LOADER is not NULL:
+        # For an implied lxml parser, libxml2 loads the resource with a parser context of its
+        # own (e.g. an import of an XML schema), which does not know if the lxml parser allows
+        # network access.
+        no_network = (
+            (c_context is NULL or c_context._private is NULL) and
+            context is not None and (<_ParserContext> context)._no_network)
         with nogil:
             # free the GIL as we might do serious I/O here (e.g. HTTP)
-            c_input = __DEFAULT_ENTITY_LOADER(c_url, c_pubid, c_context)
+            if no_network:
+                c_input = xmlparser._xmlLoadWithoutNetwork(
+                    __DEFAULT_ENTITY_LOADER, c_url, c_pubid, c_context)
+            else:
+                c_input = __DEFAULT_ENTITY_LOADER(c_url, c_pubid, c_context)
 
     c_input_out[0] = c_input  # may be NULL
     return xmlerror.XML_ERR_OK
@@ -804,6 +811,9 @@ cdef class _ParserContext(_ResolverContext):
     cdef unsigned long _lock_owner_tid
     cdef bint _collect_ids
     cdef bint _owns_dict
+    # The parser forbids network access.  libxml2 does not know it when it loads resources
+    # with parser contexts of its own, e.g. imports of XML schemas.
+    cdef bint _no_network
 
     def __cinit__(self):
         self._collect_ids = True
@@ -825,6 +835,7 @@ cdef class _ParserContext(_ResolverContext):
         cdef _ParserContext context
         context = self.__class__()
         context._collect_ids = self._collect_ids
+        context._no_network = self._no_network
         context._validator = self._validator.copy()
         _initParserContext(context, self._resolvers._copy(), NULL)
         return context
@@ -859,9 +870,10 @@ cdef class _ParserContext(_ResolverContext):
         current_tid = python.PyThread_get_thread_ident() + 1  # allow 0 == no thread
         if self._lock_owner_tid == current_tid:
             raise RuntimeError("Parser is already used by this thread. Raising to prevent deadlock.")
-        # Lock the dict first: its owner may start a parser run, e.g. in XInclude.
-        owns_dict = self._dict.lock_owned()
+        # Wait for the parser before owning the dict: a parser run releases the dict while
+        # resolvers and file-like objects run, and must be able to own it again.
         self._lock.acquire()
+        owns_dict = self._dict.lock_owned()
         self._lock_owner_tid = current_tid
         self._owns_dict = owns_dict
         self._error_log.clear()
@@ -1197,6 +1209,7 @@ cdef class _BaseParser:
         context = self._createContext(self.target, None)
 
         context._collect_ids = self._flags.collect_ids
+        context._no_network = (self._parse_options & xmlparser.XML_PARSE_NONET) != 0
         if self._parse_options & xmlparser.XML_PARSE_HUGE:
             context._dict.disableSizeLimit()
 
@@ -1225,6 +1238,7 @@ cdef class _BaseParser:
         context = self._createContext(self.target, self._events_to_collect)
 
         context._collect_ids = self._flags.collect_ids
+        context._no_network = (self._parse_options & xmlparser.XML_PARSE_NONET) != 0
         if self._parse_options & xmlparser.XML_PARSE_HUGE:
             context._dict.disableSizeLimit()
 
