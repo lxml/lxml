@@ -1070,6 +1070,38 @@ class ThreadingTestCase(HelperTestCase):
         self.assertFalse(threads[0].is_alive(), "deadlocked")
         self.assertEqual({'parsed': 2000, 'other': 'other'}, results)
 
+    def test_relaxng_schemas_in_extension_function(self):
+        # Compiling a schema while holding the lock of a document does not wait for another
+        # thread that waits for this lock to compile the document as a schema.
+        etree = self.etree
+        xml = b'<element name="a" xmlns="http://relaxng.org/ns/structure/1.0"><empty/></element>'
+        root = etree.fromstring(xml, etree.XMLParser())
+        threads = []
+        schemas = []
+
+        def compile_schema(root):
+            schemas.append(etree.RelaxNG(root))
+
+        def compile_schemas(context):
+            thread = threading.Thread(target=compile_schema, args=[root], daemon=True)
+            threads.append(thread)
+            thread.start()
+            thread.join(0.1)  # give it time to wait for the lock
+            compile_schema(etree.fromstring(xml))
+            return True
+
+        def evaluate():
+            root.xpath('test:compile-schemas()', namespaces={'test': 'testns'},
+                       extensions={('testns', 'compile-schemas'): compile_schemas})
+
+        thread = threading.Thread(target=evaluate, daemon=True)
+        thread.start()
+        thread.join(60)  # time out after x seconds
+        self.assertFalse(thread.is_alive(), "deadlocked")
+        threads[0].join(60)
+        self.assertFalse(threads[0].is_alive(), "deadlocked")
+        self.assertEqual(2, len(schemas))
+
     def test_file_like_waits_for_names_dict_user(self):
         # File-like objects can wait for threads that use the names dict.
         parser = self.etree.XMLParser()

@@ -28,14 +28,31 @@ class RelaxNGValidateError(RelaxNGError):
     """
 
 
-# Data types of the XML Schema datatype library whose validation adds the attributes
-# that hold them to the ID and IDREF tables of the validated document (see _ID_TYPE_NAMES).
-# Included or referenced schema documents are out of reach, so assume that they use them.
-cdef XPath _check_for_relaxng_id_types = XPath(
-    "boolean(descendant-or-self::rng:include | descendant-or-self::rng:externalRef | "
-    "descendant-or-self::rng:data[contains(' ID IDREF IDREFS ENTITY ENTITIES ', "
-    "                                      concat(' ', normalize-space(@type), ' '))])",
-    namespaces={'rng': 'http://relaxng.org/ns/structure/1.0'})
+cdef bint _relaxNGUsesIdTypes(xmlDoc* c_doc) noexcept:
+    """Check if the schema document uses the data types ID, IDREF, IDREFS, ENTITY or ENTITIES.
+    Validation adds the attributes that hold them to the ID and IDREF tables of the document.
+
+    Included or referenced schema documents are out of reach, so assume that they use them.
+    """
+    cdef xmlChar* c_type
+    cdef bint is_id_type
+    cdef const_xmlChar* c_href = <const_xmlChar*>"http://relaxng.org/ns/structure/1.0"
+    cdef xmlNode* c_node = tree.xmlDocGetRootElement(c_doc)
+    tree.BEGIN_FOR_EACH_ELEMENT_FROM(c_node, c_node, 1)
+    if _tagMatches(c_node, c_href, <const_xmlChar*>"data"):
+        c_type = tree.xmlGetProp(c_node, <const_xmlChar*>"type")
+        if c_type is not NULL:
+            # The names of the other data types contain neither "ID" nor "ENTIT".
+            is_id_type = (cstring_h.strstr(<const_char*>c_type, "ID") is not NULL or
+                          cstring_h.strstr(<const_char*>c_type, "ENTIT") is not NULL)
+            tree.xmlFree(c_type)
+            if is_id_type:
+                return True
+    elif (_tagMatches(c_node, c_href, <const_xmlChar*>"include") or
+            _tagMatches(c_node, c_href, <const_xmlChar*>"externalRef")):
+        return True
+    tree.END_FOR_EACH_ELEMENT_FROM(c_node)
+    return False
 
 
 ################################################################################
@@ -68,13 +85,13 @@ cdef class RelaxNG(_Validator):
         if etree is not None:
             doc = _documentOrRaise(etree)
             root_node = _rootNodeOrRaise(etree)
-            self._uses_id_types = _check_for_relaxng_id_types(root_node)
             write_locked = doc.lock_fakedoc(root_node._c_node)
             try:
                 fake_c_doc = _fakeRootDoc(doc, root_node._c_node)
             except:
                 doc.unlock_fakedoc(write_locked)
                 raise
+            self._uses_id_types = _relaxNGUsesIdTypes(fake_c_doc)
             # libxml2 parses a copy of the document, so the resolvers that it calls
             # while parsing do not run under the document lock.
             parser_ctxt = relaxng.xmlRelaxNGNewDocParserCtxt(fake_c_doc)
@@ -86,7 +103,7 @@ cdef class RelaxNG(_Validator):
                     _require_rnc2rng()
                     rng_data_utf8 = _utf8(_rnc2rng.dumps(_rnc2rng.load(file)))
                     doc = _parseMemoryDocument(rng_data_utf8, parser=None, url=file)
-                    self._uses_id_types = _check_for_relaxng_id_types(doc)
+                    self._uses_id_types = _relaxNGUsesIdTypes(doc._c_doc)
                     parser_ctxt = relaxng.xmlRelaxNGNewDocParserCtxt(doc._c_doc)
                 else:
                     doc = None
@@ -98,11 +115,11 @@ cdef class RelaxNG(_Validator):
                 rng_data_utf8 = _utf8(_rnc2rng.dumps(_rnc2rng.load(file)))
                 doc = _parseMemoryDocument(
                     rng_data_utf8, parser=None, url=_getFilenameForFile(file))
-                self._uses_id_types = _check_for_relaxng_id_types(doc)
+                self._uses_id_types = _relaxNGUsesIdTypes(doc._c_doc)
                 parser_ctxt = relaxng.xmlRelaxNGNewDocParserCtxt(doc._c_doc)
             else:
                 doc = _parseDocument(file, parser=None, base_url=None)
-                self._uses_id_types = _check_for_relaxng_id_types(doc)
+                self._uses_id_types = _relaxNGUsesIdTypes(doc._c_doc)
                 parser_ctxt = relaxng.xmlRelaxNGNewDocParserCtxt(doc._c_doc)
         else:
             raise RelaxNGParseError, "No tree or file given"
