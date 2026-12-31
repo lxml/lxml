@@ -807,6 +807,16 @@ class ETreeXPathExsltTestCase(HelperTestCase):
         self.assertTrue(aligned_date, str(aligned_date))
         self.assertEqual(aligned_date, '-----2009-11-12-----')
 
+    def test_xpath_exslt_regexp_match(self):
+        # re:match() returns new elements of the default parser of the thread,
+        # which also parsed the document.
+        tree = self.parse('<a>abc</a>')
+        matches = tree.xpath(
+            're:match(string(/a), "(b)(c)")',
+            namespaces={'re': 'http://exslt.org/regular-expressions'})
+        self.assertEqual(['match'] * 3, [match.tag for match in matches])
+        self.assertEqual(['bc', 'b', 'c'], [match.text for match in matches])
+
 
 class ETreeETXPathClassTestCase(HelperTestCase):
     "Tests for the ETXPath class"
