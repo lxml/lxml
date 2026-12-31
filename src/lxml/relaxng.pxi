@@ -48,22 +48,23 @@ cdef class RelaxNG(_Validator):
         cdef _Element root_node
         cdef xmlDoc* fake_c_doc = NULL
         cdef relaxng.xmlRelaxNGParserCtxt* parser_ctxt = NULL
+        cdef bint write_locked = False
         cdef _ParserContext implied_context
         _Validator.__init__(self)
         if etree is not None:
             doc = _documentOrRaise(etree)
             root_node = _rootNodeOrRaise(etree)
-            doc.lock_fakedoc()
+            write_locked = doc.lock_fakedoc(root_node._c_node)
             try:
                 fake_c_doc = _fakeRootDoc(doc, root_node._c_node)
             except:
-                doc.unlock_fakedoc()
+                doc.unlock_fakedoc(write_locked)
                 raise
             # libxml2 parses a copy of the document, so the resolvers that it calls
             # while parsing do not run under the document lock.
             parser_ctxt = relaxng.xmlRelaxNGNewDocParserCtxt(fake_c_doc)
             _destroyFakeDoc(doc._c_doc, fake_c_doc)
-            doc.unlock_fakedoc()
+            doc.unlock_fakedoc(write_locked)
         elif file is not None:
             if isinstance(file, str):
                 if file[-4:].lower() == '.rnc':
@@ -149,7 +150,7 @@ cdef class RelaxNG(_Validator):
         if valid_ctxt is NULL:
             raise MemoryError()
 
-        doc.lock_fakedoc()
+        cdef bint write_locked = doc.lock_fakedoc(root_node._c_node)
         try:
             self._error_log.clear()
             # Need a cast here because older libxml2 releases do not use 'const' in the functype.
@@ -166,7 +167,7 @@ cdef class RelaxNG(_Validator):
             finally:
                 _unlockDictOwned(names_dict)
         finally:
-            doc.unlock_fakedoc()
+            doc.unlock_fakedoc(write_locked)
             _connectGenericErrorLog(None)
             relaxng.xmlRelaxNGFreeValidCtxt(valid_ctxt)
 

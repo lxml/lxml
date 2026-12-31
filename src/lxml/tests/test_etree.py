@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import tempfile
 import textwrap
+import threading
 import zlib
 import gzip
 
@@ -6112,6 +6113,63 @@ class ETreeC14NTestCase(HelperTestCase):
         self.assertEqual(b'<a><b></b></a>',
                           s)
 
+    def _run_bounded(self, function):
+        # Runs 'function' in a thread, so that a deadlock fails the test instead of the suite.
+        errors = []
+
+        def run():
+            try:
+                function()
+            except BaseException as exc:
+                errors.append(exc)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        thread.join(60)
+        self.assertFalse(thread.is_alive(), "deadlocked")
+        if errors:
+            raise errors[0]
+
+    def _c14n_subelement_tree(self, write):
+        # The root of the tree is a sub-element, which C14N serialises through
+        # a temporary document.
+        xml = b'<root xmlns:p="urn:p" xmlns:q="urn:q"><x/><p:a><!--c--><q:b/></p:a><y/></root>'
+        # Use a parser of its own, since documents share the lock of their parser,
+        # which a deadlock leaves locked.
+        root = etree.XML(xml, etree.XMLParser())
+        tree = etree.ElementTree(root[1])
+        results = []
+
+        def write_variants():
+            for options in [{}, {'exclusive': True},
+                            {'exclusive': True, 'inclusive_ns_prefixes': ['q']},
+                            {'with_comments': False}]:
+                f = BytesIO()
+                write(tree, f, **options)
+                results.append(f.getvalue())
+            with tmpfile() as filename:
+                write(tree, filename, compression=9)
+                with gzip.open(filename, 'rb') as f:
+                    results.append(f.read())
+
+        self._run_bounded(write_variants)
+        self.assertEqual([
+            b'<p:a xmlns:p="urn:p" xmlns:q="urn:q"><!--c--><q:b></q:b></p:a>',
+            b'<p:a xmlns:p="urn:p"><!--c--><q:b xmlns:q="urn:q"></q:b></p:a>',
+            b'<p:a xmlns:p="urn:p" xmlns:q="urn:q"><!--c--><q:b></q:b></p:a>',
+            b'<p:a xmlns:p="urn:p" xmlns:q="urn:q"><q:b></q:b></p:a>',
+            b'<p:a xmlns:p="urn:p" xmlns:q="urn:q"><!--c--><q:b></q:b></p:a>',
+        ], results)
+        self.assertEqual(xml, etree.tostring(root))
+
+    def test_write_c14n_subelement_tree(self):
+        self._c14n_subelement_tree(
+            lambda tree, file, **options: tree.write_c14n(file, **options))
+
+    def test_write_method_c14n_subelement_tree(self):
+        self._c14n_subelement_tree(
+            lambda tree, file, **options: tree.write(file, method='c14n', **options))
+
     def test_c14n_gzip(self):
         tree = self.parse(b'<a>'+b'<b/>'*200+b'</a>')
         f = BytesIO()
@@ -6321,6 +6379,50 @@ class ETreeC14NTestCase(HelperTestCase):
         s = etree.tostring(tree.getroot()[0], method='c14n', exclusive=True, inclusive_ns_prefixes=['y'])
         self.assertEqual(b'<z:b xmlns:y="http://bcd" xmlns:z="http://cde"></z:b>',
                           s)
+
+    def test_c14n_subelement_keeps_tree_unchanged(self):
+        # Serialising a sub-element must not change the tree while it runs, which
+        # also other threads could see.  Here, the write() method of the file sees it.
+        root = etree.XML(b'<root xmlns:x="urn:x"><a><b/><x:c/><b>t</b></a><d/></root>')
+        a = root[0]
+        children = list(a)
+        seen = []
+
+        class Writer:
+            def write(self, data):
+                seen.append(([child.getparent() is a for child in children],
+                             a.getparent() is root, [el.tag for el in root]))
+
+        expected = ([True] * len(children), True, ['a', 'd'])
+        for kwargs in ({}, {'exclusive': True}, {'with_comments': True}):
+            del seen[:]
+            etree.ElementTree(a).write(Writer(), method='c14n', **kwargs)
+            self.assertTrue(seen)
+            self.assertEqual([expected] * len(seen), seen)
+
+        self.assertEqual(
+            b'<a xmlns:x="urn:x"><b></b><x:c></x:c><b>t</b></a>',
+            etree.tostring(a, method='c14n'))
+        self.assertEqual(
+            b'<a><b></b><x:c xmlns:x="urn:x"></x:c><b>t</b></a>',
+            etree.tostring(a, method='c14n', exclusive=True))
+
+    def test_c14n_subelement_namespaces(self):
+        # Descendants of the serialised element use the namespace declarations of their
+        # ancestors, not copies of them, as before (no xmlns="" or repeated declarations).
+        for xml, expected in [
+                ('<r><s xmlns="urn:x"><a><b/></a></s></r>',
+                 b'<s xmlns="urn:x"><a><b></b></a></s>'),
+                ('<r xmlns="urn:x"><s><a><b>t</b></a></s></r>',
+                 b'<s xmlns="urn:x"><a><b>t</b></a></s>'),
+                ('<r xmlns:c="urn:y"><s><c:x><e><z xmlns:c="urn:y"/></e></c:x></s></r>',
+                 b'<s xmlns:c="urn:y"><c:x><e><z></z></e></c:x></s>'),
+                ]:
+            sub = etree.XML(xml)[0]
+            self.assertEqual(expected, etree.tostring(sub, method='c14n'))
+            f = BytesIO()
+            etree.ElementTree(sub).write(f, method='c14n')
+            self.assertEqual(expected, f.getvalue())
 
     def test_c14n_tostring_inclusive_ns_prefixes(self):
         """ Regression test to fix memory allocation issues (use 3+ inclusive NS spaces)"""
