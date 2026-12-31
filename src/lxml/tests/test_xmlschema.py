@@ -206,6 +206,101 @@ class ETreeXMLSchemaTestCase(HelperTestCase):
             self.assertEqual(expected, etree.tostring(root))
             self.assertEqual('d', root[0][0].get('{urn:t}a'))
 
+    def test_xmlschema_subelement_with_id_of_document(self):
+        # The attribute is an ID of the document, whatever type it has in the schema, and also
+        # if the validation adds it.
+        for element_xml, attribute, other_type in [
+                ('<b name="x"/>', 'type="xsd:ID"', 'xsd:int'),
+                ('<b name="x"/>', 'type="xsd:IDREF"', 'xsd:int'),
+                ('<b name="x"/>', 'type="xsd:IDREFS"', 'xsd:int'),
+                ('<b name="x"/>', 'type="xsd:ENTITY"', 'xsd:int'),
+                ('<b name="x"/>', 'type="xsd:ENTITIES"', 'xsd:int'),
+                ('<b/>', 'type="xsd:NCName" default="x"', 'xsd:IDREF')]:
+            schema = etree.XMLSchema(self.parse(f'''
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <xsd:element name="b">
+    <xsd:complexType>
+      <xsd:attribute name="name" {attribute}/>
+      <xsd:attribute name="other" type="{other_type}"/>
+    </xsd:complexType>
+  </xsd:element>
+</xsd:schema>
+'''), attribute_defaults=True)
+            root = etree.XML(f'''
+<!DOCTYPE a [
+  <!NOTATION n SYSTEM "n">
+  <!ENTITY x SYSTEM "x" NDATA n>
+  <!ATTLIST b name ID #IMPLIED>
+]>
+<a>{element_xml}</a>
+''')
+            element = root[0]
+            with self.subTest(attribute=attribute):
+                self.assertTrue(schema.validate(element))
+                self.assertEqual([element], root.xpath("id('x')"))
+
+                other_root = etree.XML('<o/>', etree.XMLParser())
+                other_root.append(element)
+                self.assertEqual([], root.xpath("id('x')"))
+
+    def test_xmlschema_subelement_id(self):
+        # The ID of the validated element itself may be used elsewhere in the document, and it
+        # is not added to the IDs of the document.
+        schema_tree = self.parse('''
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <xsd:element name="b">
+    <xsd:complexType>
+      <xsd:attribute name="id" type="xsd:ID"/>
+      <xsd:attribute name="c" default="d"/>
+    </xsd:complexType>
+  </xsd:element>
+</xsd:schema>
+''')
+        for attribute_defaults in (False, True):
+            schema = etree.XMLSchema(schema_tree, attribute_defaults=attribute_defaults)
+            with self.subTest(attribute_defaults=attribute_defaults):
+                root = etree.XML('<a><b id="x"/><b id="x"/></a>')
+                self.assertEqual([True, True], [schema.validate(b) for b in root])
+                self.assertEqual([], root.xpath('id("x")'))
+                root[0].set('id', 'y')
+                self.assertEqual([], root.xpath('id("y")'))
+
+                root = etree.XML('<!DOCTYPE a [<!ATTLIST b id ID #IMPLIED>]><a><b id="x"/></a>')
+                self.assertTrue(schema.validate(root[0]))
+                self.assertEqual([root[0]], root.xpath('id("x")'))
+                root[0].set('id', 'y')
+                self.assertEqual([], root.xpath('id("x")'))
+                self.assertEqual([root[0]], root.xpath('id("y")'))
+
+    def test_xmlschema_subelement_id_derived_types(self):
+        id_type = '<xsd:simpleType name="t"><xsd:restriction base="xsd:ID"/></xsd:simpleType>'
+
+        class SchemaResolver(etree.Resolver):
+            def resolve(self, url, id, context):
+                return self.resolve_string(
+                    f'<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema">{id_type}</xsd:schema>',
+                    context)
+
+        parser = etree.XMLParser()
+        parser.resolvers.add(SchemaResolver())
+        for declaration in [
+                id_type,
+                '<xsd:simpleType name="t"><xsd:list itemType="xsd:ID"/></xsd:simpleType>',
+                '<xsd:simpleType name="t"><xsd:union memberTypes="xsd:int xsd:ID"/></xsd:simpleType>',
+                '<xsd:include schemaLocation="types.xsd"/>']:
+            schema = etree.XMLSchema(etree.XML(f'''
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  {declaration}
+  <xsd:element name="b">
+    <xsd:complexType><xsd:attribute name="id" type="t"/></xsd:complexType>
+  </xsd:element>
+</xsd:schema>
+''', parser))
+            with self.subTest(declaration=declaration):
+                root = etree.XML('<a><b id="x"/><b id="x"/></a>')
+                self.assertEqual([True, True], [schema.validate(b) for b in root])
+                self.assertEqual([], root.xpath('id("x")'))
+
     def test_xmlschema_error_log_path_subelement(self):
         schema = etree.XMLSchema(self.parse('''
 <xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema">
@@ -222,6 +317,53 @@ class ETreeXMLSchemaTestCase(HelperTestCase):
         self.assertEqual(['/a/b[2]'], [entry.path for entry in schema.error_log])
         tree = etree.ElementTree(root[1])
         self.assertEqual('/a/b[2]', tree.getpath(root[1][1]))
+
+    def test_xmlschema_subelement_in_extension_function(self):
+        schema = etree.XMLSchema(self.parse('''
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <xsd:element name="b">
+    <xsd:complexType>
+      <xsd:sequence>
+        <xsd:element name="c" type="xsd:int" maxOccurs="2"/>
+      </xsd:sequence>
+    </xsd:complexType>
+  </xsd:element>
+</xsd:schema>
+'''))
+
+        other_root = etree.XML('<o/>', etree.XMLParser())  # a document with another lock
+
+        def validate(context, nodes):
+            return schema.validate(nodes[0])
+
+        def move_and_validate(context, nodes):
+            other_root[:] = nodes
+            return schema.validate(nodes[0])
+
+        def run_xpath(element, function):
+            return etree.ElementTree(element).xpath(
+                'f:validate(/b)', namespaces={'f': 'urn:f'},
+                extensions={('urn:f', 'validate'): function})
+
+        def run_xslt(element, function):
+            transform = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:f="urn:f">
+  <xsl:template match="/"><r><xsl:value-of select="f:validate(/b)"/></r></xsl:template>
+</xsl:stylesheet>'''), extensions={('urn:f', 'validate'): function})
+            return transform(element).getroot().text == 'true'
+
+        # XPath and XSLT give the children a temporary parent while they run on a sub-element.
+        for run in (run_xpath, run_xslt):
+            with self.subTest(run=run.__name__):
+                root = etree.XML('<a><b><c>1</c><c>2</c></b></a>')
+                self.assertTrue(run(root[0], validate))
+                self.assertIs(root[0], root[0][0].getparent())
+                self.assertTrue(run(root[0], move_and_validate))
+                self.assertEqual(b'<o><b><c>1</c><c>2</c></b></o>', etree.tostring(other_root))
+
+                root = etree.XML('<a><b><c>1</c><c>x</c></b></a>')
+                self.assertFalse(run(root[0], validate))
+                self.assertEqual({'/b/c[2]'}, {entry.path for entry in schema.error_log})
 
     def test_xmlschema_parse(self):
         schema = self.parse('''
@@ -601,6 +743,46 @@ class ETreeXMLSchemaResolversTestCase(HelperTestCase):
         parser.resolvers.add(res(self.resolver_schema_int2, self.resolver_schema_ext))
         schema_doc = etree.parse(self.resolver_schema_int, parser = parser)
         schema = etree.XMLSchema(schema_doc)
+
+    def test_xmlschema_resolver_exception(self):
+        # The exception of a resolver that fails for an import or include comes from
+        # XMLSchema(), not from the next parse with the parser of the schema document.
+        class failing_resolver(etree.Resolver):
+            def resolve(self, url, id, context):
+                raise ValueError("cannot resolve " + url)
+
+        parser = etree.XMLParser()
+        parser.resolvers.add(failing_resolver())
+        for schema_xml in [
+                b'<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema">'
+                b'<xsd:import namespace="http://codespeak.net/lxml/test/external"'
+                b' schemaLocation="XXX.xsd"/></xsd:schema>',
+                b'<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema">'
+                b'<xsd:include schemaLocation="XXX.xsd"/></xsd:schema>',
+                ]:
+            schema_doc = etree.fromstring(schema_xml, parser)
+            self.assertRaisesRegex(ValueError, "XXX.xsd", etree.XMLSchema, schema_doc)
+            self.assertEqual('ok', etree.fromstring('<ok/>', parser).tag)
+
+    def test_xmlschema_file_resolver_exception(self):
+        # For a schema file name, the resolvers of the default parser load the imports,
+        # and the exception of a failing one comes from XMLSchema().
+        class failing_resolver(etree.Resolver):
+            def resolve(self, url, id, context):
+                if url.endswith('test_inc.xsd'):
+                    raise ValueError("cannot resolve " + url)
+                return None
+
+        resolver = failing_resolver()
+        default_resolvers = etree.get_default_parser().resolvers
+        default_resolvers.add(resolver)
+        try:
+            self.assertRaisesRegex(
+                ValueError, "test_inc.xsd",
+                etree.XMLSchema, file=fileInTestDir('test_import.xsd'))
+        finally:
+            default_resolvers.remove(resolver)
+        self.assertEqual('ok', etree.fromstring('<ok/>').tag)
 
 
 def test_suite():

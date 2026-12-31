@@ -93,6 +93,15 @@ cdef bint _needsFakeRootDoc(xmlDoc* c_base_doc, xmlNode* c_node, bint with_sibli
         return tree.xmlDocGetRootElement(c_base_doc) is not c_node
     return True
 
+cdef bint _isInFakeRootDoc(xmlDoc* c_base_doc, xmlNode* c_node) noexcept:
+    # While XPath or XSLT run on an element, Python code that they call finds its children in
+    # a fake root document.
+    if c_node.children is not NULL and c_node.children.parent is not c_node:
+        return True
+    while c_node.parent is not NULL:
+        c_node = c_node.parent
+    return c_node is not <xmlNode*>c_base_doc and not _isElement(c_node)
+
 cdef xmlDoc* _plainFakeRootDoc(_Document base_doc, xmlNode* c_node,
                                bint with_siblings) except NULL:
     # build a temporary document that has the given node as root node
