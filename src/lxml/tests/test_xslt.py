@@ -1008,6 +1008,63 @@ class ETreeXSLTTestCase(HelperTestCase):
         self.assertEqual(result.getroot()[0].tag,
                          '{http://www.w3.org/1999/XSL/Transform}stylesheet')
 
+    def _test_xslt_include(self, element, **kwargs):
+        """Compile a stylesheet that includes/imports a local file.
+
+        Return the transform result text, or the exception raised while
+        compiling the stylesheet.
+        """
+        with TemporaryDirectory() as temp_dir:
+            included_path = os.path.join(temp_dir, "included.xslt")
+            with open(included_path, "w") as f:
+                f.write("""\
+<xsl:stylesheet version="1.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template name="included">INCLUDED</xsl:template>
+</xsl:stylesheet>""")
+            stylesheet = etree.XML("""\
+<xsl:stylesheet version="1.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:%s href="%s"/>
+  <xsl:template match="/">
+    <result><xsl:call-template name="included"/></result>
+  </xsl:template>
+</xsl:stylesheet>""" % (element, path2url(included_path)))
+            try:
+                transform = etree.XSLT(stylesheet, **kwargs)
+            except etree.XSLTParseError as exc:
+                return exc
+            return transform(etree.XML('<a/>')).getroot().text
+
+    def test_xslt_include_read_file_allow(self):
+        for element in ("include", "import"):
+            result = self._test_xslt_include(
+                element,
+                access_control=etree.XSLTAccessControl(read_file=True))
+            self.assertEqual(result, "INCLUDED")
+
+    def test_xslt_include_read_file_deny(self):
+        for element in ("include", "import"):
+            result = self._test_xslt_include(
+                element,
+                access_control=etree.XSLTAccessControl(read_file=False))
+            self.assertIsInstance(result, etree.XSLTParseError)
+            self.assertIn("denied", str(result))
+
+    def test_xslt_include_deny_all(self):
+        for element in ("include", "import"):
+            result = self._test_xslt_include(
+                element,
+                access_control=etree.XSLTAccessControl.DENY_ALL)
+            self.assertIsInstance(result, etree.XSLTParseError)
+            self.assertIn("denied", str(result))
+
+    def test_xslt_include_no_access_control(self):
+        # access_control=None disables access control completely,
+        # including for compile-time stylesheet loads.
+        result = self._test_xslt_include("include", access_control=None)
+        self.assertEqual(result, "INCLUDED")
+
     def test_xslt_access_control_repr(self):
         access_control = etree.XSLTAccessControl.DENY_ALL
         self.assertTrue(repr(access_control).startswith(type(access_control).__name__))
