@@ -729,6 +729,80 @@ class ETreeXSLTTestCase(HelperTestCase):
         self.assertEqual(self._rootstring(result),
                           b'<C>C</C>')
 
+    def test_xslt_key_subelement(self):
+        # LP#2178283: key() works on an element other than the root element,
+        # and finds only the nodes of that element, as in a document of its own.
+        style = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:key name="k" match="e" use="@n"/>
+  <xsl:template match="/"><out><xsl:apply-templates select="*/e"/></out></xsl:template>
+  <xsl:template match="e"><v><xsl:value-of select="count(key('k', @n))"/></v></xsl:template>
+</xsl:stylesheet>'''))
+        expected = b'<out><v>2</v><v>2</v><v>1</v></out>'
+        self.assertEqual(
+            expected, etree.tostring(style(etree.XML('<s><e n="1"/><e n="1"/><e n="2"/></s>'))))
+
+        root = etree.XML('<r><e n="1"/><s><e n="1"/><e n="1"/><e n="2"/></s><e n="2"/></r>')
+        self.assertEqual(expected, etree.tostring(style(root[1])))
+        self.assertEqual(expected, etree.tostring(style(etree.ElementTree(root[1]))))
+
+    def test_xslt_subelement_document_in_templates(self):
+        # For an element other than the root element, '/' is the document with that element
+        # as its root element in all templates, as in a document of its own.
+        style = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template match="/"><out><xsl:apply-templates select="*/e"/></out></xsl:template>
+  <xsl:template match="e"><v n="{count(//e)}" root="{name(/*)}"/></xsl:template>
+</xsl:stylesheet>'''))
+        expected = b'<out><v n="2" root="s"/><v n="2" root="s"/></out>'
+        self.assertEqual(expected, etree.tostring(style(etree.XML('<s><e/><e/></s>'))))
+
+        root = etree.XML('<r><e/><s><e/><e/></s><e/></r>')
+        self.assertEqual(expected, etree.tostring(style(root[1])))
+
+    def test_xslt_subelement_unparsed_entity_uri(self):
+        # unparsed-entity-uri() finds the entities of the DTD of the document
+        # also for an element other than the root element.
+        root = etree.XML('''\
+<!DOCTYPE r [<!NOTATION gif SYSTEM "image/gif"><!ENTITY pic SYSTEM "pic.gif" NDATA gif>]>
+<r><s/></r>''')
+        style = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template match="/"><out><xsl:value-of select="unparsed-entity-uri('pic')"/></out></xsl:template>
+</xsl:stylesheet>'''))
+        self.assertEqual(b'<out>pic.gif</out>', etree.tostring(style(root)))
+        self.assertEqual(b'<out>pic.gif</out>', etree.tostring(style(root[0])))
+
+    def test_xslt_subelement_keeps_document(self):
+        # The transformation of an element other than the root element leaves the document
+        # as it was, with its DOCTYPE, the siblings of its root element and its ID table.
+        # The element has the namespaces of its ancestors in scope while the stylesheet runs.
+        root = etree.XML('''\
+<!DOCTYPE r [<!ATTLIST e id ID #IMPLIED>]>
+<!--c--><?p x?><r xmlns:a="urn:a"><e id="i1"/>t1<s><e id="i2" a:x="1"/></s>t2<e id="i3"/></r><!--d-->''')
+        tree = root.getroottree()
+        before = etree.tostring(tree)
+        style = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template match="/*">
+    <out><xsl:copy-of select="namespace::*"/><xsl:copy-of select="."/></out>
+  </xsl:template>
+</xsl:stylesheet>'''))
+
+        s = root[1]
+        result = style(s)
+        self.assertEqual(
+            b'<out xmlns:a="urn:a"><s><e id="i2" a:x="1"/></s></out>',
+            etree.tostring(result))
+        self.assertEqual(before, etree.tostring(tree))
+        self.assertIs(root, tree.getroot())
+        self.assertIs(s, root[0].getnext())
+        self.assertIs(root, s.getparent())
+        self.assertEqual('t1', root[0].tail)
+        self.assertEqual('t2', s.tail)
+        self.assertEqual([root[2]], root.xpath("id('i3')"))
+        self.assertEqual([s[0]], root.xpath("id('i2')"))
+
     def test_xslt_document_XML(self):
         # make sure document('') works from parsed strings
         xslt = etree.XSLT(etree.XML("""\
@@ -1536,9 +1610,8 @@ class ETreeXSLTExtFuncTestCase(HelperTestCase):
                           b'<A>X</A>')
 
     def test_extension_appends_to_element_input(self):
-        # The input element is not the root element, so its children belong to a temporary
-        # root node while the stylesheet runs, and the extension function appends to the
-        # element itself.
+        # The input element is not the root element, and the extension function appends to
+        # it while the stylesheet runs.
         root = etree.XML('<root><a><b/></a></root>')
         a = root[0]
 
@@ -1581,6 +1654,112 @@ class ETreeXSLTExtFuncTestCase(HelperTestCase):
         self.assertEqual(b'<A>b c</A>', etree.tostring(style(a)))
         self.assertEqual(['b', 'c'], [child.tag for child in a])
         self.assertEqual(b'<root><a><b/><c/></a></root>', etree.tostring(root))
+
+    def test_extension_sees_element_input_in_place(self):
+        # Extension functions see an input element other than the root element in its place
+        # in the document, while the stylesheet sees it as the root element.
+        root = etree.XML('<r><e/><a><e/><b><e/></b></a><e/></r>')
+        a = root[1]
+        seen = []
+
+        def inspect(ctxt, nodes):
+            b = nodes[0]
+            seen.append((b.getparent() is a, a.getparent() is root, root.xpath('count(//e)')))
+            return 'x'
+
+        style = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:myns="testns"
+    exclude-result-prefixes="myns">
+  <xsl:template match="/*">
+    <A><xsl:value-of select="myns:inspect(b)"/>,<xsl:value-of select="count(//e)"/></A>
+  </xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'inspect'): inspect})
+
+        self.assertEqual(b'<A>x,2</A>', etree.tostring(style(a)))
+        self.assertEqual([(True, True, 4.0)], seen)
+
+    def test_extension_changes_tree_around_element_input(self):
+        # Extension functions can change the tree around an input element other than the
+        # root element while the stylesheet runs on it.
+        root = etree.XML('<r><a/>t<c/></r>')
+        a = root[0]
+
+        def change(ctxt):
+            a.addprevious(etree.Element('p'))
+            a.addnext(etree.Element('n'))
+            root.remove(root[-1])
+            root.append(etree.Element('z'))
+            return ' '.join(child.tag for child in root)
+
+        style = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:myns="testns"
+    exclude-result-prefixes="myns">
+  <xsl:template match="/">
+    <A><xsl:value-of select="myns:change()"/>,<xsl:value-of select="count(//*)"/></A>
+  </xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'change'): change})
+
+        self.assertEqual(b'<A>p a n z,1</A>', etree.tostring(style(a)))
+        self.assertEqual(b'<r><p/><a/>t<n/><z/></r>', etree.tostring(root))
+        self.assertEqual(['z', 'n', 'a', 'p'], [child.tag for child in reversed(root)])
+        self.assertIs(a, root[1])
+
+    def test_extension_moves_element_input_to_other_document(self):
+        # The transformation fails if an extension function moves its input element to
+        # another document.
+        root = etree.XML('<r><a><b/></a></r>')
+        other = etree.XML('<other/>')
+        a = root[0]
+
+        def move(ctxt):
+            other.append(a)
+            return 'x'
+
+        style = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:myns="testns"
+    exclude-result-prefixes="myns">
+  <xsl:template match="/"><A><xsl:value-of select="myns:move()"/></A></xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'move'): move})
+
+        self.assertRaises(etree.XSLTApplyError, style, a)
+        self.assertEqual(b'<r/>', etree.tostring(root))
+        self.assertEqual(b'<other><a><b/></a></other>', etree.tostring(other))
+
+    def test_key_of_element_input_after_extension_and_resolver(self):
+        # key() finds only the nodes of an input element other than the root element,
+        # also after an extension function and a resolver ran (and the element returned
+        # to its place in the tree meanwhile).
+        class Resolver(etree.Resolver):
+            def resolve(self, url, id, context):
+                return self.resolve_string('<d><e n="1"/></d>', context)
+
+        parser = etree.XMLParser()
+        parser.resolvers.add(Resolver())
+        style = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:myns="testns"
+    exclude-result-prefixes="myns">
+  <xsl:key name="k" match="e" use="@n"/>
+  <xsl:template match="/">
+    <A>
+      <xsl:value-of select="myns:f()"/>
+      <xsl:text>,</xsl:text>
+      <xsl:value-of select="count(document('urn:d')//e)"/>
+      <xsl:text>,</xsl:text>
+      <xsl:for-each select="*/e[1]"><xsl:value-of select="count(key('k', '1'))"/></xsl:for-each>
+    </A>
+  </xsl:template>
+</xsl:stylesheet>''', parser), extensions={('testns', 'f'): lambda ctxt: 'x'})
+
+        root = etree.XML('<r><e n="1"/><s><e n="1"/><e n="1"/></s></r>')
+        self.assertEqual(b'<A>x,1,2</A>', etree.tostring(style(root[1])))
 
     def test_variable_result_tree_fragment(self):
         tree = self.parse('<a><b>B</b><b/></a>')
@@ -1834,6 +2013,32 @@ class ETreeXSLTExtElementTestCase(HelperTestCase):
         result = tree.xslt(style, extensions=extensions)
         self.assertEqual(self._rootstring(result),
                           b'<A><T>Y</T><T>XYZ</T></A>')
+
+    def test_extension_element_apply_templates_element_input(self):
+        # An extension element sees an input element other than the root element in its
+        # place, and applies the templates as the stylesheet sees it, e.g. for key().
+        root = etree.XML('<r><e n="1"/><s><e n="1"/><e n="1"/><e n="2"/></s></r>')
+        s = root[1]
+        style = self.parse('''\
+<xsl:stylesheet version="1.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:myns="testns"
+    extension-element-prefixes="myns">
+  <xsl:key name="k" match="e" use="@n"/>
+  <xsl:template match="/"><out><myns:myext/></out></xsl:template>
+  <xsl:template match="s"><xsl:apply-templates select="e"/></xsl:template>
+  <xsl:template match="e"><v><xsl:value-of select="count(key('k', @n))"/></v></xsl:template>
+</xsl:stylesheet>''')
+        parents = []
+
+        class MyExt(etree.XSLTExtension):
+            def execute(self, context, self_node, input_node, output_parent):
+                parents.append(input_node.getparent().tag)
+                self.apply_templates(context, input_node, output_parent)
+
+        result = etree.XSLT(style, extensions={('testns', 'myext'): MyExt()})(s)
+        self.assertEqual(b'<out><v>2</v><v>2</v><v>1</v></out>', etree.tostring(result))
+        self.assertEqual(['r'], parents)
 
     def test_extension_element_apply_templates_elements_only(self):
         tree = self.parse('<a><b>B</b></a>')

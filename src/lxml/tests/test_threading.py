@@ -306,6 +306,46 @@ class ThreadingTestCase(HelperTestCase):
         self.assertEqual(b'<root class="xyz"/>',
                           tostring(result[0]))
 
+    def test_thread_xslt_subelement_with_readers(self):
+        # While XSLT runs on an element other than the root element, the element takes the
+        # place of the root element of its document.  Other threads still find it and the
+        # root element in their places.
+        XML = self.etree.XML
+        style = self.etree.XSLT(XML(b'''\
+    <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+      <xsl:template match="/s"><n><xsl:value-of select="count(*)"/></n></xsl:template>
+    </xsl:stylesheet>'''), regexp=False)
+        root = XML(b'<!DOCTYPE root><root><b/><s>' + b'<c/>' * 100 + b'</s><a/></root>')
+        tree = root.getroottree()
+        # Keep the proxies of the siblings alive: the readers get them in each round, and this
+        # test is about the tree, not about creating and freeing the proxies of the same nodes
+        # in several threads.
+        b, s, a = root
+        expected = [True, True, 'a', 'b', ['a'], ['b'], 'root', '<!DOCTYPE root>']
+        done = threading.Event()
+
+        def read():
+            while not done.is_set():
+                self.assertEqual(expected, [
+                    s.getroottree().getroot() is root,
+                    s in root,
+                    s.getnext().tag,
+                    s.getprevious().tag,
+                    [el.tag for el in s.itersiblings()],
+                    [el.tag for el in s.itersiblings(preceding=True)],
+                    tree.docinfo.root_name,
+                    tree.docinfo.doctype,
+                ])
+
+        def transform():
+            try:
+                for _ in range(100):
+                    self.assertEqual('100', style(s).getroot().text)
+            finally:
+                done.set()
+
+        self._run_threads(3, read, main_func=transform)
+
     def test_thread_xslt_strip_space(self):
         # libxslt removes the whitespace that xsl:strip-space strips from the input documents
         # while other threads read them.  (No extension or regexp functions: those already
@@ -773,6 +813,54 @@ class ThreadingTestCase(HelperTestCase):
                 el = root[i % child_count]
                 del el
         self._run_threads(10, testrun)
+
+    def test_concurrent_docinfo_and_dtd_validation(self):
+        # DTD validation replaces the DTD pointers of the document while it runs,
+        # so reading them through docinfo must wait for it.
+        dtd = self.etree.DTD(BytesIO(b'<!ELEMENT r (e)*><!ELEMENT e EMPTY>'))
+        tree = self.etree.ElementTree(self.etree.XML(
+            '<!DOCTYPE r SYSTEM "r.dtd"><r>' + '<e/>' * 1000 + '</r>'))
+        doctype = '<!DOCTYPE r SYSTEM "r.dtd">'
+        self.assertEqual(doctype, tree.docinfo.doctype)
+        validated = threading.Event()
+
+        def validate():
+            try:
+                for _ in range(100):
+                    self.assertTrue(dtd.validate(tree))
+            finally:
+                validated.set()
+
+        def read_doctype():
+            while not validated.is_set():
+                self.assertEqual(doctype, tree.docinfo.doctype)
+
+        self._run_threads(2, read_doctype, main_func=validate)
+
+    def test_concurrent_docinfo_changes_and_serialisation(self):
+        # Changing the DOCTYPE through docinfo creates or frees the internal subset of
+        # the document, which serialisation reads, so it must wait for serialisation.
+        tree = self.etree.ElementTree(self.etree.XML('<r>' + '<a/>' * 200 + '</r>'))
+        public_id = '-//X//Y//EN'
+        serialised = {self.etree.tostring(tree)}
+        tree.docinfo.public_id = public_id
+        serialised.add(self.etree.tostring(tree))
+        self.assertEqual(2, len(serialised))
+        changed = threading.Event()
+
+        def change_doctype():
+            try:
+                for _ in range(1000):
+                    tree.docinfo.clear()
+                    tree.docinfo.public_id = public_id
+            finally:
+                changed.set()
+
+        def serialise():
+            while not changed.is_set():
+                self.assertIn(self.etree.tostring(tree), serialised)
+
+        self._run_threads(3, serialise, main_func=change_doctype)
 
     @unittest.skipUnless(hasattr(os, 'mkfifo'), "needs os.mkfifo()")
     def test_parse_file_written_by_thread(self):

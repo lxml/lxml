@@ -48,6 +48,8 @@ LIBXSLT_VERSION = __unpackIntVersion(xslt.xsltLibxsltVersion)
 cdef class _XSLTResolverContext(_ResolverContext):
     cdef xmlDoc* _c_style_doc
     cdef _BaseParser _parser
+    # The input element while it is in the root position of its document, see XSLT.__call__().
+    cdef _RootPosition* _root_position
 
     @cython.final
     cdef _XSLTResolverContext _copy(self):
@@ -73,9 +75,12 @@ cdef xmlDoc* _xslt_resolve_from_python(const_xmlChar* c_uri, void* c_context,
     cdef _InputDocument doc_ref
     cdef xmlDoc* c_doc
     cdef xmlDoc* c_return_doc = NULL
+    cdef bint suspended
 
     error[0] = 0
     context = <_XSLTResolverContext>c_context
+    # Python code sees the input element of a transformation in its place in the tree.
+    suspended = _suspendRootPosition(context._root_position)
 
     # shortcut if we resolve the stylesheet itself
     c_doc = context._c_style_doc
@@ -111,6 +116,8 @@ cdef xmlDoc* _xslt_resolve_from_python(const_xmlChar* c_uri, void* c_context,
         error[0] = 1
         context._store_raised()
     finally:
+        if suspended:
+            _resumeRootPosition(context._root_position)
         return c_return_doc  # and swallow any further exceptions
 
 
@@ -321,6 +328,7 @@ cdef class _XSLTContext(_BaseContext):
     cdef free_context(self):
         self._cleanup_context()
         self._release_context()
+        self._root_position = NULL
         if self._xsltCtxt is not NULL:
             xslt.xsltFreeTransformContext(self._xsltCtxt)
             self._xsltCtxt = NULL
@@ -515,7 +523,7 @@ cdef class XSLT:
         xslt_profile that holds an XML tree with profiling data.
         """
         cdef _XSLTContext context = None
-        cdef _XSLTResolverContext resolver_context
+        cdef _XSLTResolverContext resolver_context = None
         cdef _Document input_doc
         cdef _Element root_node
         cdef _Document result_doc
@@ -526,6 +534,9 @@ cdef class XSLT:
         cdef xmlDoc* c_doc
         cdef tree.xmlDict* c_dict
         cdef const_char** params = NULL
+        cdef _RootPosition root_position
+        cdef _RootPosition* c_position = NULL
+        cdef bint input_lost = False
 
         assert self._c_style is not NULL, "XSLT stylesheet not initialised"
         input_doc = _documentOrRaise(_input)
@@ -536,15 +547,21 @@ cdef class XSLT:
         # for XPath and keeps the ids of generate-id() and the key flags in the nodes.  Extension
         # functions may also modify the documents that share the lock of the input document.
         input_doc.lock_write()
-        try:
-            c_doc = _fakeRootDoc(input_doc, root_node._c_node)
-        except:
-            input_doc.unlock_write()
-            raise
+        c_doc = input_doc._c_doc
+        if tree.xmlDocGetRootElement(c_doc) is not root_node._c_node:
+            # libxslt finds its data about the input document (e.g. for key()) through the
+            # 'doc' pointers of the nodes, so an input element other than the root element takes
+            # the place of the root element of its document while libxslt runs, instead of a copy
+            # in a fake root document.  It is in its place in the tree whenever Python code runs.
+            c_position = &root_position
+            _initRootPosition(c_position, c_doc, root_node._c_node)
 
+        # xsltNewTransformContext() numbers the elements of the document for XPath.
+        _enterRootPosition(c_position)
         transform_ctxt = xslt.xsltNewTransformContext(self._c_style, c_doc)
+        _leaveRootPosition(c_position)
         if transform_ctxt is NULL:
-            _destroyFakeDoc(input_doc._c_doc, c_doc)
+            _freeRootPosition(c_position)
             input_doc.unlock_write()
             raise MemoryError()
 
@@ -560,21 +577,12 @@ cdef class XSLT:
             transform_ctxt.dict = tree.xmlDictCreateSub(self._c_style.doc.dict)
             if transform_ctxt.dict is NULL:
                 xslt.xsltFreeTransformContext(transform_ctxt)
-                _destroyFakeDoc(input_doc._c_doc, c_doc)
+                _freeRootPosition(c_position)
                 input_doc.unlock_write()
                 raise MemoryError()
         else:
             transform_ctxt.dict = self._c_style.doc.dict
             tree.xmlDictReference(transform_ctxt.dict)
-
-        if c_doc is not input_doc._c_doc and xslt.xsltNeedElemSpaceHandling(transform_ctxt):
-            # libxslt starts the transformation by removing the whitespace that xsl:strip-space
-            # strips, which changes the child list of the temporary root element, whose children
-            # the input element shares.  Remove that whitespace before, as libxslt would, and let
-            # the input element take over the changed list before extension functions get to use
-            # it (LP#583249).
-            _stripRootElementSpace(transform_ctxt, c_doc)
-            _adoptFakeRootChildList(c_doc)
 
         xslt.xsltSetCtxtParseOptions(
             transform_ctxt, input_doc._parser._parse_options)
@@ -590,8 +598,10 @@ cdef class XSLT:
                 raise
 
             context.register_context(transform_ctxt, input_doc)
+            context._root_position = c_position
 
             resolver_context = self._xslt_resolver_context._copy()
+            resolver_context._root_position = c_position
             transform_ctxt._private = <python.PyObject*>resolver_context
 
             _convert_xslt_parameters(transform_ctxt, kw, &params)
@@ -614,7 +624,11 @@ cdef class XSLT:
                 python.lxml_free(params)
             if context is not None:
                 context.free_context()
-            _destroyFakeDoc(input_doc._c_doc, c_doc)
+            if resolver_context is not None:
+                resolver_context._root_position = NULL
+            if c_position is not NULL:
+                input_lost = c_position.is_lost
+                _freeRootPosition(c_position)
             input_doc.unlock_write()
 
         try:
@@ -623,6 +637,15 @@ cdef class XSLT:
                     tree.xmlFreeDoc(c_result)
                     c_result = NULL
                 resolver_context._raise_if_stored()
+
+            if input_lost:
+                # The transformation lost its input after Python code moved it.
+                if c_result is not NULL:
+                    tree.xmlFreeDoc(c_result)
+                    c_result = NULL
+                raise XSLTApplyError(
+                    "The input element was moved to another document during the transformation",
+                    self._error_log)
 
             if context._exc._has_raised():
                 if c_result is not NULL:
@@ -677,33 +700,18 @@ cdef class XSLT:
     cdef xmlDoc* _run_transform(self, xmlDoc* c_input_doc,
                                 const_char** params, _XSLTContext context,
                                 xslt.xsltTransformContext* transform_ctxt) except? NULL:
-        cdef xmlDoc* c_result
+        cdef xmlDoc* c_result = NULL
+        cdef _RootPosition* c_position = context._root_position
         xslt.xsltSetTransformErrorFunc(transform_ctxt, <void*>self._error_log,
                                        <xmlerror.xmlGenericErrorFunc>_receiveXSLTError)
         if self._access_control is not None:
             self._access_control._register_in_context(transform_ctxt)
         with self._error_log, lxml_document_loader, nogil:
-            c_result = xslt.xsltApplyStylesheetUser(
-                self._c_style, c_input_doc, params, NULL, NULL, transform_ctxt)
+            if _enterRootPosition(c_position) == 0:
+                c_result = xslt.xsltApplyStylesheetUser(
+                    self._c_style, c_input_doc, params, NULL, NULL, transform_ctxt)
+                _leaveRootPosition(c_position)
         return c_result
-
-
-cdef void _stripRootElementSpace(xslt.xsltTransformContext* c_ctxt, xmlDoc* c_doc) noexcept:
-    """Remove the whitespace-only text children of the root element if the stylesheet strips
-    whitespace in it, as xsltApplyStripSpaces() does.
-    """
-    cdef xmlNode* c_root = tree.xmlDocGetRootElement(c_doc)
-    cdef xmlNode* c_child
-    cdef xmlNode* c_next
-    if c_root is NULL or not xslt.xsltFindElemSpaceHandling(c_ctxt, c_root):
-        return
-    c_child = c_root.children
-    while c_child is not NULL:
-        c_next = c_child.next
-        if c_child.type == tree.XML_TEXT_NODE and xslt.xsltIsBlank(c_child.content):
-            tree.xmlUnlinkNode(c_child)
-            tree.xmlFreeNode(c_child)
-        c_child = c_next
 
 
 cdef _convert_xslt_parameters(xslt.xsltTransformContext* transform_ctxt,
