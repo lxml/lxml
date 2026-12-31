@@ -187,7 +187,8 @@ cdef class XSLTAccessControl:
     For convenience, there is also a class member `DENY_ALL` that
     provides an XSLTAccessControl instance that is readily configured
     to deny everything, and a `DENY_WRITE` member that denies all
-    write access but allows read access.
+    write access but allows read access.  `DENY_WRITE` is the default
+    in `XSLT()` for lxml 7.0 and later. Older versions allowed all access.
 
     See `XSLT`.
     """
@@ -214,8 +215,7 @@ cdef class XSLTAccessControl:
         read_network=True, write_network=False)
 
     def __dealloc__(self):
-        if self._prefs is not NULL:
-            xslt.xsltFreeSecurityPrefs(self._prefs)
+        xslt.xsltFreeSecurityPrefs(self._prefs)
 
     @cython.final
     cdef _setAccess(self, xslt.xsltSecurityOption option, bint allow):
@@ -342,7 +342,7 @@ cdef class _XSLTQuotedStringParam:
 
 @cython.no_gc_clear
 cdef class XSLT:
-    """XSLT(self, xslt_input, extensions=None, regexp=True, access_control=None)
+    """XSLT(self, xslt_input, extensions=None, regexp=True, access_control=XSLTAccessControl.DENY_WRITE)
 
     Turn an XSL document into an XSLT object.
 
@@ -357,7 +357,8 @@ cdef class XSLT:
       functions or extension elements
     - regexp: enable exslt regular expression support in XPath (default: True)
     - access_control: access restrictions for network or file system
-      (see `XSLTAccessControl`)
+      (see `XSLTAccessControl`, default: ``XSLTAccessControl.DENY_WRITE``),
+      or None to disable the access control
 
     **Keyword arguments of the XSLT call:**
 
@@ -374,7 +375,7 @@ cdef class XSLT:
     cdef _ErrorLog _error_log
 
     def __init__(self, xslt_input, *, extensions=None, regexp=True,
-                 access_control=None):
+                 access_control=XSLTAccessControl.DENY_WRITE):
         if self._c_style is not NULL:
             raise RuntimeError("Repeated call to XSLT.__init__()")
 
@@ -448,8 +449,7 @@ cdef class XSLT:
                self._xslt_resolver_context._c_style_doc is not NULL:
             tree.xmlFreeDoc(self._xslt_resolver_context._c_style_doc)
         # this cleans up the doc copy as well
-        if self._c_style is not NULL:
-            xslt.xsltFreeStylesheet(self._c_style)
+        xslt.xsltFreeStylesheet(self._c_style)
 
     @property
     def error_log(self):
@@ -567,6 +567,15 @@ cdef class XSLT:
             transform_ctxt.dict = self._c_style.doc.dict
             tree.xmlDictReference(transform_ctxt.dict)
 
+        if c_doc is not input_doc._c_doc and xslt.xsltNeedElemSpaceHandling(transform_ctxt):
+            # libxslt starts the transformation by removing the whitespace that xsl:strip-space
+            # strips, which changes the child list of the temporary root element, whose children
+            # the input element shares.  Remove that whitespace before, as libxslt would, and let
+            # the input element take over the changed list before extension functions get to use
+            # it (LP#583249).
+            _stripRootElementSpace(transform_ctxt, c_doc)
+            _adoptFakeRootChildList(c_doc)
+
         xslt.xsltSetCtxtParseOptions(
             transform_ctxt, input_doc._parser._parse_options)
 
@@ -679,6 +688,24 @@ cdef class XSLT:
         return c_result
 
 
+cdef void _stripRootElementSpace(xslt.xsltTransformContext* c_ctxt, xmlDoc* c_doc) noexcept:
+    """Remove the whitespace-only text children of the root element if the stylesheet strips
+    whitespace in it, as xsltApplyStripSpaces() does.
+    """
+    cdef xmlNode* c_root = tree.xmlDocGetRootElement(c_doc)
+    cdef xmlNode* c_child
+    cdef xmlNode* c_next
+    if c_root is NULL or not xslt.xsltFindElemSpaceHandling(c_ctxt, c_root):
+        return
+    c_child = c_root.children
+    while c_child is not NULL:
+        c_next = c_child.next
+        if c_child.type == tree.XML_TEXT_NODE and xslt.xsltIsBlank(c_child.content):
+            tree.xmlUnlinkNode(c_child)
+            tree.xmlFreeNode(c_child)
+        c_child = c_next
+
+
 cdef _convert_xslt_parameters(xslt.xsltTransformContext* transform_ctxt,
                               dict parameters, const_char*** params_ptr):
     cdef Py_ssize_t i, parameter_count
@@ -786,15 +813,15 @@ cdef class _XSLTResultTree(_ElementTree):
         if writer is None:
             with nogil:
                 r = xslt.xsltSaveResultTo(c_buffer, doc._c_doc, self._xslt._c_style)
-                rclose = tree.xmlOutputBufferClose(c_buffer)
+                rclose = _closeOutputBuffer(c_buffer)
         else:
             r = xslt.xsltSaveResultTo(c_buffer, doc._c_doc, self._xslt._c_style)
-            rclose = tree.xmlOutputBufferClose(c_buffer)
+            rclose = _closeOutputBuffer(c_buffer)
         doc.unlock_read()
 
         if writer is not None:
             writer._exc_context._raise_if_stored()
-        if r < 0 or rclose == -1:
+        if r < 0 or rclose != xmlerror.XML_ERR_OK:
             python.PyErr_SetFromErrno(IOError)  # raises IOError
 
     cdef _Document _get_result_doc(self):
@@ -911,8 +938,8 @@ cdef _xsltResultTreeFactory(_Document doc, XSLT xslt, _Document profile):
     return result
 
 
-# functions like "output" and "write" are a potential security risk, but we
-# rely on the user to configure XSLTAccessControl as needed
+# elements like "output" and "write" are a potential security risk, so XSLT()
+# denies write access unless the user passes a different access control
 xslt.xsltRegisterAllExtras()
 
 # enable EXSLT support for XSLT
