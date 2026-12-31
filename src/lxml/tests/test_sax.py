@@ -67,6 +67,17 @@ class ETreeSaxTestCase(HelperTestCase):
         self.assertEqual('t', sibling.target)
         self.assertIsNone(sibling.getnext())
 
+    def test_etree_sax_pi_around_root_with_comments(self):
+        tree = self.parse('<?one a?><!-- before --><?two b?><root/>'
+                          '<?three c?><!-- after --><?four d?>')
+        self.assertEqual(b'<?one a?><?two b?><root/><?three c?><?four d?>',
+                         self._saxify_serialize(tree))
+
+    def test_etree_sax_pi_outside_subtree(self):
+        tree = self.parse('<root><?one a?><!-- before --><child/>'
+                          '<!-- after --><?two b?></root>')
+        self.assertEqual(b'<child/>', self._saxify_serialize(tree.find('child')))
+
     def test_etree_sax_attributes(self):
         tree = self.parse('<a aa="5">ab<b b="5"/>ba</a>')
         xml_out = self._saxify_serialize(tree)
