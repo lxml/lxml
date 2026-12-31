@@ -9,9 +9,11 @@ import sys
 import tempfile
 import unittest
 import threading
+import warnings
+from concurrent.futures import ThreadPoolExecutor, wait
 from queue import Queue, Empty
 
-from .common_imports import etree, HelperTestCase, BytesIO, IS_FT_PYTHON, IS_PYPY
+from .common_imports import etree, HelperTestCase, BytesIO, IS_FT_PYTHON, IS_PYPY, needs_feature
 
 
 class ThreadingTestCase(HelperTestCase):
@@ -280,6 +282,51 @@ class ThreadingTestCase(HelperTestCase):
             for error in log:
                 self.assertIn(':ERROR:XSLT:', str(error))
             last_log = log
+
+    def test_thread_xmlschema_subelement_error_log(self):
+        # A thread that reads the error log of a shared schema while another thread
+        # validates a sub-element with it sees only the paths in the validated tree.
+        schema = self.etree.XMLSchema(self.etree.XML('''\
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="a"><xs:complexType><xs:sequence>
+    <xs:element name="b" type="xs:integer" maxOccurs="unbounded"/>
+  </xs:sequence></xs:complexType></xs:element>
+</xs:schema>'''))
+        root = self.etree.XML('<r><a/><a><b>x</b><b>y</b></a></r>')
+        paused = threading.Event()
+        resume = threading.Event()
+        received = []
+        valid = []
+
+        class PauseAtSecondError(self.etree.PyErrorLog):
+            # The global error log of the validating thread receives each error.
+            def receive(self, entry):
+                received.append(entry.path)
+                if len(received) == 2:
+                    paused.set()
+                    resume.wait()
+
+        def validate():
+            try:
+                self.etree.use_global_python_log(PauseAtSecondError())
+                valid.append(schema.validate(root[1]))
+            finally:
+                paused.set()
+
+        thread = threading.Thread(target=validate)
+        thread.start()
+        try:
+            paused.wait()
+            paths_meanwhile = [entry.path for entry in schema.error_log]
+        finally:
+            resume.set()
+            thread.join()
+
+        self.assertEqual([False], valid)
+        paths = [entry.path for entry in schema.error_log]
+        self.assertEqual(['/a/b[1]', '/a/b[2]'], paths)
+        self.assertEqual(paths, received)
+        self.assertEqual([], [path for path in paths_meanwhile if path not in paths])
 
     def test_thread_xslt_attr_replace(self):
         # this is the only case in XSLT where the result tree can be
@@ -1023,6 +1070,38 @@ class ThreadingTestCase(HelperTestCase):
         self.assertFalse(threads[0].is_alive(), "deadlocked")
         self.assertEqual({'parsed': 2000, 'other': 'other'}, results)
 
+    def test_relaxng_schemas_in_extension_function(self):
+        # Compiling a schema while holding the lock of a document does not wait for another
+        # thread that waits for this lock to compile the document as a schema.
+        etree = self.etree
+        xml = b'<element name="a" xmlns="http://relaxng.org/ns/structure/1.0"><empty/></element>'
+        root = etree.fromstring(xml, etree.XMLParser())
+        threads = []
+        schemas = []
+
+        def compile_schema(root):
+            schemas.append(etree.RelaxNG(root))
+
+        def compile_schemas(context):
+            thread = threading.Thread(target=compile_schema, args=[root], daemon=True)
+            threads.append(thread)
+            thread.start()
+            thread.join(0.1)  # give it time to wait for the lock
+            compile_schema(etree.fromstring(xml))
+            return True
+
+        def evaluate():
+            root.xpath('test:compile-schemas()', namespaces={'test': 'testns'},
+                       extensions={('testns', 'compile-schemas'): compile_schemas})
+
+        thread = threading.Thread(target=evaluate, daemon=True)
+        thread.start()
+        thread.join(60)  # time out after x seconds
+        self.assertFalse(thread.is_alive(), "deadlocked")
+        threads[0].join(60)
+        self.assertFalse(threads[0].is_alive(), "deadlocked")
+        self.assertEqual(2, len(schemas))
+
     def test_file_like_waits_for_names_dict_user(self):
         # File-like objects can wait for threads that use the names dict.
         parser = self.etree.XMLParser()
@@ -1074,6 +1153,140 @@ class ThreadingTestCase(HelperTestCase):
         self.assertEqual(expected, etree.tostring(doc))
         self.assertEqual(expected, etree.tostring(results[0]))
         self.assertEqual(['new-child'], results[1])
+
+
+class WaitForReadersTestCase(HelperTestCase):
+    """Test which operations wait for other threads that read the document"""
+
+    def setUp(self):
+        super().setUp()
+        # XPath always waits while there are global extension functions.
+        for ns_uri in [
+                'http://codespeak.net/lxml/css/',  # lxml.cssselect
+                'http://schema.org/Movie',  # doctest of FunctionNamespace()
+                ]:
+            functions = etree.FunctionNamespace(ns_uri)
+            self.addCleanup(functions.update, functions.items())
+            functions.clear()
+
+    def _run_during_read(self, xml, operation, waits=True):
+        """Parse a document that has a comment below its root element, and run
+        operation(root) in another thread while this thread holds the read lock of the
+        document.  Check whether it waits for this thread to release the lock, and return
+        its result.
+        """
+        futures = []
+        finished = []
+
+        class Lookup(etree.CustomElementClassLookup):
+            # Called for the comment in root[:], which holds the read lock.
+            def lookup(self, node_type, document, namespace, name):
+                if node_type == 'comment' and not futures:
+                    futures.append(executor.submit(operation, root))
+                    finished.extend(wait(futures, timeout=0.1 if waits else 30).done)
+                return None
+
+        parser = etree.XMLParser()
+        parser.set_element_class_lookup(Lookup())
+        root = etree.XML(xml, parser)
+        with ThreadPoolExecutor() as executor:
+            root[:]
+        result = futures[0].result()
+        self.assertEqual([] if waits else futures, finished)
+        return result
+
+    def test_xpath(self):
+        xml = '<root><a><b/></a><!----></root>'
+        self.assertEqual(3, self._run_during_read(
+            xml, lambda root: root.xpath('count(//*)'), waits=False))
+        # For the tree of a subelement, its children move to a temporary root element.
+        self.assertEqual(2, self._run_during_read(
+            xml, lambda root: etree.ElementTree(root[0]).xpath('count(//*)')))
+
+    def test_relaxng_schema_subelement(self):
+        relaxng = self._run_during_read('''\
+<root>
+  <element name="a" xmlns="http://relaxng.org/ns/structure/1.0"><empty/></element><!---->
+</root>''', lambda root: etree.RelaxNG(root[0]))
+        self.assertTrue(relaxng.validate(etree.XML('<a/>')))
+        self.assertFalse(relaxng.validate(etree.XML('<b/>')))
+
+    def test_relaxng_subelement(self):
+        relaxng = etree.RelaxNG(etree.XML('''\
+<element name="a" xmlns="http://relaxng.org/ns/structure/1.0">
+  <element name="b"><empty/></element>
+</element>'''))
+        self.assertTrue(self._run_during_read(
+            '<root><a><b/></a><!----></root>', lambda root: relaxng.validate(root[0])))
+
+    @needs_feature("schematron")
+    def test_schematron_subelement(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', DeprecationWarning)
+            schematron = etree.Schematron(etree.XML('''\
+<schema xmlns="http://purl.oclc.org/dsdl/schematron">
+  <pattern name="p"><rule context="/a"><assert test="b">b is missing</assert></rule></pattern>
+</schema>'''))
+        self.assertTrue(self._run_during_read(
+            '<root><a><b/></a><!----></root>', lambda root: schematron.validate(root[0])))
+
+    def test_xmlschema_attribute_defaults(self):
+        schema = etree.XMLSchema(etree.XML('''\
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root"><xs:complexType>
+    <xs:attribute name="added" type="xs:string" default="yes"/>
+  </xs:complexType></xs:element>
+</xs:schema>'''), attribute_defaults=True)
+
+        def validate(root):
+            return schema.validate(root), root.get('added')
+
+        self.assertEqual((True, 'yes'), self._run_during_read('<root><!----></root>', validate))
+
+    def test_subelement_without_changes(self):
+        schema = etree.XMLSchema(etree.XML('''\
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="a"><xs:complexType><xs:sequence>
+    <xs:element name="b"/>
+  </xs:sequence></xs:complexType></xs:element>
+</xs:schema>'''))
+        for operation, result in [
+                (lambda root: etree.tostring(root[0], method='c14n'), b'<a><b></b></a>'),
+                (lambda root: etree.ElementTree(root[0]).getpath(root[0][0]), '/a/b'),
+                (lambda root: schema.validate(root[0]), True),
+                ]:
+            self.assertEqual(result, self._run_during_read(
+                '<root><a><b/></a><!----></root>', operation, waits=False))
+
+    def _validate_with_ids(self, validator):
+        # Validation adds attributes to the ID and IDREF tables of the document.
+        def validate(root):
+            return root, validator.validate(root)
+
+        root, is_valid = self._run_during_read(
+            '<r><e id="i1" ref="i2"/><e id="i2" ref="i1"/><!----></r>', validate)
+        self.assertTrue(is_valid)
+        self.assertEqual([root[0]], root.xpath("id('i1')"))
+
+    def test_xmlschema_with_ids(self):
+        self._validate_with_ids(etree.XMLSchema(etree.XML('''\
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="r"><xs:complexType><xs:sequence>
+    <xs:element name="e" maxOccurs="unbounded"><xs:complexType>
+      <xs:attribute name="id" type="xs:ID"/><xs:attribute name="ref" type="xs:IDREF"/>
+    </xs:complexType></xs:element>
+  </xs:sequence></xs:complexType></xs:element>
+</xs:schema>''')))
+
+    def test_relaxng_with_ids(self):
+        self._validate_with_ids(etree.RelaxNG(etree.XML('''\
+<element name="r" xmlns="http://relaxng.org/ns/structure/1.0"
+         datatypeLibrary="http://www.w3.org/2001/XMLSchema-datatypes">
+  <oneOrMore><element name="e">
+    <attribute name="id"><data type="ID"/></attribute>
+    <attribute name="ref"><data type="IDREF"/></attribute>
+  </element></oneOrMore>
+</element>''')))
 
 
 class ThreadPipelineTestCase(HelperTestCase):
@@ -1272,6 +1485,7 @@ class ThreadPipelineTestCase(HelperTestCase):
 def test_suite():
     suite = unittest.TestSuite()
     suite.addTests([unittest.defaultTestLoader.loadTestsFromTestCase(ThreadingTestCase)])
+    suite.addTests([unittest.defaultTestLoader.loadTestsFromTestCase(WaitForReadersTestCase)])
     suite.addTests([unittest.defaultTestLoader.loadTestsFromTestCase(ThreadPipelineTestCase)])
     return suite
 
