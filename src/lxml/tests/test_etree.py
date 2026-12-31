@@ -5960,6 +5960,21 @@ class _XIncludeTestCase(HelperTestCase):
              ("test2.xml", True), ("test3.xml", True), ("test4.xml", True)],
             called)
 
+    def test_xinclude_resolver_exception(self):
+        # The exception of a failing resolver comes from the XInclude processing,
+        # not from the next parse with the parser of the document.
+        class Resolver(etree.Resolver):
+            def resolve(self, url, id, context):
+                raise ValueError("cannot resolve " + url)
+
+        parser = etree.XMLParser()
+        parser.resolvers.add(Resolver())
+        root = etree.XML(
+            '<doc xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include href="inc.xml"/></doc>',
+            parser)
+        self.assertRaisesRegex(ValueError, "inc.xml", self.include, etree.ElementTree(root))
+        self.assertEqual('ok', etree.XML('<ok/>', parser).tag)
+
 
 class ETreeXIncludeTestCase(_XIncludeTestCase):
     __test__ = True

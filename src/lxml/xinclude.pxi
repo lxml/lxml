@@ -35,6 +35,7 @@ cdef class XInclude:
         # i.e. as a sibling, which does not conflict with traversal.
         cdef xinclude.xmlXIncludeCtxt* xctxt = NULL
         cdef xmlparser.xmlParserCtxt* c_parser_ctxt
+        cdef _ParserContext context
         cdef void* context_ptr
         cdef int result
         _assertValidNode(node)
@@ -75,6 +76,10 @@ cdef class XInclude:
                     else:
                         result = xinclude.xmlXIncludeProcessTreeFlagsData(
                             node._c_node, parse_options, context_ptr)
+                if context is not None:
+                    # libxml2 loads the included documents with the parser's resolvers.  Raise
+                    # the exception of a failed resolver here, not in the next run of the parser.
+                    context._raise_if_stored()
             finally:
                 _reset_resource_loader(old_loader)
                 _unlockDictOwned(names_dict)
