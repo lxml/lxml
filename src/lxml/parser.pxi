@@ -808,7 +808,8 @@ cdef class _ParserContext(_ResolverContext):
     cdef xmlparser.xmlExternalEntityLoader _orig_loader
     cdef _Document _doc
     cdef cython.pymutex _lock
-    cdef unsigned long _lock_owner_tid
+    # Read by other threads in prepare().
+    cdef thread_id _lock_owner_tid
     cdef bint _collect_ids
     cdef bint _owns_dict
     # The parser forbids network access.  libxml2 does not know it when it loads resources
@@ -865,16 +866,17 @@ cdef class _ParserContext(_ResolverContext):
         caller owns it already, as the feed parser does in each feed() call.
         """
         cdef int result
-        cdef unsigned long current_tid
+        cdef thread_id current_tid
         cdef bint owns_dict
         current_tid = python.PyThread_get_thread_ident() + 1  # allow 0 == no thread
-        if self._lock_owner_tid == current_tid:
+        # Only this thread sets or clears its own id, so another value is stale at most.
+        if load_relaxed(&self._lock_owner_tid) == current_tid:
             raise RuntimeError("Parser is already used by this thread. Raising to prevent deadlock.")
         # Wait for the parser before owning the dict: a parser run releases the dict while
         # resolvers and file-like objects run, and must be able to own it again.
         self._lock.acquire()
         owns_dict = self._dict.lock_owned()
-        self._lock_owner_tid = current_tid
+        store_relaxed(&self._lock_owner_tid, current_tid)
         self._owns_dict = owns_dict
         self._error_log.clear()
         self._doc = None
@@ -898,7 +900,7 @@ cdef class _ParserContext(_ResolverContext):
     cdef void _releaseLocks(self) noexcept:
         cdef bint owns_dict = self._owns_dict
         self._owns_dict = False
-        self._lock_owner_tid = 0
+        store_relaxed(&self._lock_owner_tid, 0)
         self._lock.release()
         if owns_dict:
             self._dict.unlock_owned()
@@ -1202,7 +1204,9 @@ cdef class _BaseParser:
 
     cdef _ParserContext _getParserContext(self):
         cdef xmlparser.xmlParserCtxt* pctxt
-        context = self._parser_context
+        # Another thread may be setting it.
+        with cython.critical_section(self):
+            context = self._parser_context
         if context is not None:
             return context
 
@@ -1231,7 +1235,9 @@ cdef class _BaseParser:
 
     cdef _ParserContext _getPushParserContext(self):
         cdef xmlparser.xmlParserCtxt* pctxt
-        context = self._push_parser_context
+        # Another thread may be setting it.
+        with cython.critical_section(self):
+            context = self._push_parser_context
         if context is not None:
             return context
 

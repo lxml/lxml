@@ -590,7 +590,7 @@ cdef int _replaceNodeByChildren(_Document doc, xmlNode* c_node) except -1:
     if c_node.nsDef is not NULL:
         c_child = c_node.children
         while c_child is not NULL:
-            moveNodeToDocument(doc, doc._c_doc, c_child)
+            moveNodeToDocument(doc, doc, doc._c_doc, c_child)
             c_child = c_child.next
 
     # fix sibling links to/from child slice
@@ -1284,7 +1284,7 @@ cdef int _removeNode(_Document doc, xmlNode* c_node) except -1:
     _moveTail(c_next, c_node)
     if not attemptDeallocation(c_node):
         # make namespaces absolute
-        moveNodeToDocument(doc, c_node.doc, c_node)
+        moveNodeToDocument(doc, doc, c_node.doc, c_node)
     return 0
 
 
@@ -1539,8 +1539,7 @@ cdef int _replaceSlice(_Element parent, xmlNode* c_node,
                 if doc is not element._doc and doc is not parent._doc:
                     if doc is not None:
                         doc.unlock_write()
-                    doc = element._doc
-                    doc.lock_write()
+                    doc = _writeLockedDocument(element)
 
                 add_child(parent, element)
 
@@ -1597,8 +1596,7 @@ cdef int _replaceSlice(_Element parent, xmlNode* c_node,
                 if doc is not element._doc and doc is not parent._doc:
                     if doc is not None:
                         doc.unlock_write()
-                    doc = element._doc
-                    doc.lock_write()
+                    doc = _writeLockedDocument(element)
 
                 _appendChild(parent, element)
                 c_node = element._c_node
@@ -1632,8 +1630,7 @@ cdef int _replaceSlice(_Element parent, xmlNode* c_node,
                 if doc is not element._doc and doc is not parent._doc:
                     if doc is not None:
                         doc.unlock_write()
-                    doc = element._doc
-                    doc.lock_write()
+                    doc = _writeLockedDocument(element)
 
                 # move element and tail over
                 c_source_doc = element._c_node.doc
@@ -1644,7 +1641,7 @@ cdef int _replaceSlice(_Element parent, xmlNode* c_node,
                     _moveTail(c_next, element._c_node)
 
                     # integrate element into new document
-                    moveNodeToDocument(parent._doc, c_source_doc, element._c_node)
+                    moveNodeToDocument(parent._doc, element._doc, c_source_doc, element._c_node)
                 finally:
                     _unlockDict(names_dict)
 
@@ -1676,8 +1673,7 @@ cdef int _replaceSlice(_Element parent, xmlNode* c_node,
             if doc is not element._doc and doc is not parent._doc:
                 if doc is not None:
                     doc.unlock_write()
-                doc = element._doc
-                doc.lock_write()
+                doc = _writeLockedDocument(element)
 
             add_child(parent, element)
 
@@ -1723,7 +1719,7 @@ cdef int _appendChild(_Element parent, _Element child) except -1:
     # parent element has moved; change them too..
     names_dict = _lockDictForMove(parent._doc, c_source_doc, moved_by_libxml2=False)
     try:
-        moveNodeToDocument(parent._doc, c_source_doc, c_node)
+        moveNodeToDocument(parent._doc, child._doc, c_source_doc, c_node)
     finally:
         _unlockDict(names_dict)
     return 0
@@ -1751,7 +1747,7 @@ cdef int _prependChild(_Element parent, _Element child) except -1:
         _moveTail(c_next, c_node)
         # uh oh, elements may be pointing to different doc when
         # parent element has moved; change them too..
-        moveNodeToDocument(parent._doc, c_source_doc, c_node)
+        moveNodeToDocument(parent._doc, child._doc, c_source_doc, c_node)
     finally:
         _unlockDict(names_dict)
     return 0
@@ -1794,7 +1790,7 @@ cdef int _addSibling(_Element element, _Element sibling, bint as_next) except -1
         _moveTail(c_next, c_node)
         # uh oh, elements may be pointing to different doc when
         # parent element has moved; change them too..
-        moveNodeToDocument(element._doc, c_source_doc, c_node)
+        moveNodeToDocument(element._doc, sibling._doc, c_source_doc, c_node)
     finally:
         _unlockDict(names_dict)
     return 0
