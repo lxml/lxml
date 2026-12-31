@@ -903,6 +903,47 @@ class ThreadingTestCase(HelperTestCase):
         self.assertEqual(['processing in_thread', 'failed in_thread'], messages(thread_error.error_log))
         self.assertEqual(['processing in_thread', 'failed in_thread'], messages(transform.error_log))
 
+    def _assert_usable_after_memory_errors(self, call, root):
+        # Let the first memory allocations of a call fail, one per call.
+        if sys.version_info < (3, 13):
+            self.skipTest("before Python 3.13, Cython crashes if it cannot allocate a lock")
+        try:
+            from _testcapi import remove_mem_hooks, set_nomemory
+        except ImportError:
+            self.skipTest("_testcapi is not available")
+
+        failures = 0
+        for i in range(40):
+            set_nomemory(i, i + 1)
+            try:
+                call(root)
+            except MemoryError:
+                failures += 1
+            finally:
+                remove_mem_hooks()
+        self.assertNotEqual(0, failures)
+
+        # If a call kept a lock, other threads would wait for it forever.
+        thread = threading.Thread(target=self.etree.SubElement, args=(root, 'new'), daemon=True)
+        thread.start()
+        thread.join(60)
+        self.assertFalse(thread.is_alive())
+
+    def test_thread_xslt_after_memory_error(self):
+        self._assert_usable_after_memory_errors(
+            self.etree.XSLT(self.etree.XML(self._computed_name_stylesheet)),
+            self.etree.XML('<a/>'))
+
+    @needs_feature("schematron")
+    def test_thread_schematron_after_memory_error(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', DeprecationWarning)
+            schematron = self.etree.Schematron(self.etree.XML(
+                '<schema xmlns="http://purl.oclc.org/dsdl/schematron"><pattern name="p">'
+                '<rule context="/*"><assert test="true()">invalid</assert></rule>'
+                '</pattern></schema>'))
+        self._assert_usable_after_memory_errors(schematron, self.etree.XML('<a/>'))
+
     def test_thread_xinclude_error_log(self):
         xinclude = self.etree.XInclude()
         thread_error, main_error = self._call_while_other_thread_reports(

@@ -519,11 +519,10 @@ cdef class _Run:
     cdef bint _held
 
     @staticmethod
-    cdef _Run start(_RunLock lock, _RunLock outer_lock):
+    cdef _Run create(_RunLock lock, _RunLock outer_lock):
         cdef _Run run = _Run.__new__(_Run)
         run._lock = lock
         run._outer_lock = outer_lock
-        run.acquire()
         return run
 
     cdef void acquire(self) noexcept:

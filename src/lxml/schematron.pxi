@@ -149,16 +149,17 @@ cdef class Schematron(_Validator):
         cdef _Element root_node
         cdef xmlDoc* c_doc
         cdef schematron.xmlSchematronValidCtxt* valid_ctxt
-        cdef _ErrorLog error_log
+        cdef _ErrorLog error_log = None
         cdef int ret
 
         assert self._c_schema is not NULL, "Schematron instance not initialised"
         doc = _documentOrRaise(etree)
         root_node = _rootNodeOrRaise(etree)
+        run = _Run.create(self._run_lock, None)
 
         doc.lock_fakedoc()
         # libxml2 caches function lookups in the compiled tests while evaluating them.
-        run = _Run.start(self._run_lock, None)
+        run.acquire()
         valid_ctxt = schematron.xmlSchematronNewValidCtxt(
             self._c_schema, schematron.XML_SCHEMATRON_OUT_ERROR)
         if valid_ctxt is NULL:

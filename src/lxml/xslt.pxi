@@ -587,7 +587,7 @@ cdef class XSLT:
         """
         cdef _XSLTContext context = None
         cdef _XSLTResolverContext resolver_context
-        cdef _ErrorLog error_log
+        cdef _ErrorLog error_log = None
         cdef _Document input_doc
         cdef _Element root_node
         cdef _Document result_doc
@@ -601,6 +601,7 @@ cdef class XSLT:
         assert self._c_style is not NULL, "XSLT stylesheet not initialised"
         input_doc = _documentOrRaise(_input)
         root_node = _rootNodeOrRaise(_input)
+        run = _Run.create(self._run_lock, _xslt_profile_lock if profile_run else None)
 
         # libxslt modifies the input document: it removes the whitespace that xsl:strip-space
         # strips, unlinks the DOCTYPE from the children of the document, numbers the elements
@@ -615,7 +616,7 @@ cdef class XSLT:
 
         # From here on, libxslt uses the compiled stylesheet.  Profiled runs also use global
         # state of libxslt.
-        run = _Run.start(self._run_lock, _xslt_profile_lock if profile_run else None)
+        run.acquire()
         transform_ctxt = xslt.xsltNewTransformContext(self._c_style, c_doc)
         if transform_ctxt is NULL:
             run.release()
