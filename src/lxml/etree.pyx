@@ -884,6 +884,10 @@ cdef class DocInfo:
                 if b"'" in bvalue and b'"' in bvalue:
                     raise ValueError(
                         'System URL may not contain both single (\') and double quotes (").')
+                if b'>' in bvalue:
+                    # An HTML parser ends the DOCTYPE declaration there, also
+                    # inside the quoted identifier.
+                    raise ValueError("Invalid character '>' in system_url.")
                 c_value = tree.xmlStrdup(_xcstr(bvalue))
                 if not c_value:
                     raise MemoryError()
@@ -1038,6 +1042,19 @@ cdef void _releaseProxyNode(_Element self) noexcept:
     if c_top is not NULL:
         # No more references => no locking needed to free it.
         freeSubtree(c_top)
+
+
+cdef bint _isNullUnderLock(_Document doc, xmlNode** c_link) noexcept:
+    """Read a link of a node (its parent, a sibling or its first child) again under the read
+    lock, after an unlocked read found it NULL.  A thread that moves an element unlinks it for
+    a moment, and one that replaces the children of an element removes them all first, while
+    it holds the write lock.
+    """
+    cdef bint is_null
+    doc.lock_read()
+    is_null = c_link[0] is NULL
+    doc.unlock_read()
+    return is_null
 
 
 @cython.no_gc_clear
@@ -1954,8 +1971,9 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         """
         cdef xmlNode* c_node
         #_assertValidNode(self) # not needed
-        if self._c_node is NULL or self._c_node.parent is NULL:
+        if self._c_node is NULL:
             return None
+        # Moving the element unlinks it for a moment, so its links can only be read under the lock.
         doc = self._doc
         doc.lock_read()
         try:
@@ -2031,8 +2049,9 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         """
         cdef xmlNode* c_node
         #_assertValidNode(self) # not needed
-        if self._c_node is NULL or self._c_node.next is NULL:
+        if self._c_node is NULL:
             return None
+        # Moving the element unlinks it for a moment, so its links can only be read under the lock.
         doc = self._doc
         doc.lock_read()
         try:
@@ -2050,8 +2069,9 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         """
         cdef xmlNode* c_node
         #_assertValidNode(self) # not needed
-        if self._c_node is NULL or self._c_node.prev is NULL:
+        if self._c_node is NULL:
             return None
+        # Moving the element unlinks it for a moment, so its links can only be read under the lock.
         doc = self._doc
         doc.lock_read()
         try:
@@ -2076,10 +2096,11 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         Can be restricted to find only elements with specific tags,
         see `iter`.
         """
-        if preceding:
-            if not self._c_node or not self._c_node.prev:
-                return ITER_EMPTY
-        elif not self._c_node or not self._c_node.next:
+        cdef xmlNode** c_link
+        if self._c_node is NULL:
+            return ITER_EMPTY
+        c_link = &self._c_node.prev if preceding else &self._c_node.next
+        if c_link[0] is NULL and _isNullUnderLock(self._doc, c_link):
             return ITER_EMPTY
         if tag is not None:
             tags += (tag,)
@@ -2093,7 +2114,9 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         Can be restricted to find only elements with specific tags,
         see `iter`.
         """
-        if not self._c_node or not self._c_node.parent:
+        if self._c_node is NULL:
+            return ITER_EMPTY
+        if self._c_node.parent is NULL and _isNullUnderLock(self._doc, &self._c_node.parent):
             return ITER_EMPTY
         if tag is not None:
             tags += (tag,)
@@ -2108,7 +2131,9 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         itself.  The returned elements can be restricted to find only elements
         with specific tags, see `iter`.
         """
-        if not self._c_node or not self._c_node.children:
+        if self._c_node is NULL:
+            return ITER_EMPTY
+        if self._c_node.children is NULL and _isNullUnderLock(self._doc, &self._c_node.children):
             return ITER_EMPTY
         if tag is not None:
             tags += (tag,)
@@ -2123,7 +2148,9 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
         elements can be reversed with the 'reversed' keyword and restricted
         to find only elements with specific tags, see `iter`.
         """
-        if not self._c_node or not self._c_node.children:
+        if self._c_node is NULL:
+            return ITER_EMPTY
+        if self._c_node.children is NULL and _isNullUnderLock(self._doc, &self._c_node.children):
             return ITER_EMPTY
         if tag is not None:
             tags += (tag,)
@@ -2672,18 +2699,30 @@ cdef public class _ElementTree [ type LxmlElementTreeType,
 
     def __deepcopy__(self, memo):
         cdef _Element root
-        cdef _Document doc
+        cdef _Document doc, new_doc
         cdef xmlDoc* c_doc
+        cdef xmlNode* c_node
         if self._context_node is not None:
-            root = self._context_node.__copy__()
-            assert root is not None
+            root = self._context_node
             _assertValidNode(root)
-            names_dict = root._doc.lock_dict()
+            doc = root._doc
+            # Copy the root node, and the comments, PIs and DTD around it, under one read lock.
+            doc.lock_read()
             try:
-                _copyNonElementSiblings(self._context_node._c_node, root._c_node)
+                c_doc = _copyDocRoot(doc._c_doc, root._c_node, doc) # recursive
+                new_doc = _documentFactory(c_doc, doc._parser)
+                c_node = c_doc.children
+                while c_node is not NULL and c_node.type != root._c_node.type:
+                    c_node = c_node.next
+                assert c_node is not NULL
+                names_dict = new_doc.lock_dict()
+                try:
+                    _copyNonElementSiblings(root._c_node, c_node)
+                finally:
+                    _unlockDict(names_dict)
             finally:
-                _unlockDict(names_dict)
-            return _elementTreeFactory(None, root)
+                doc.unlock_read()
+            return _elementTreeFactory(None, _elementFactory(new_doc, c_node))
         elif self._doc is not None:
             _assertValidDoc(self._doc)
             doc = self._doc
@@ -3111,13 +3150,15 @@ cdef public class _ElementTree [ type LxmlElementTreeType,
                                            smart_strings=smart_strings)
         return evaluator(_path, **_variables)
 
-    def xslt(self, _xslt, extensions=None, access_control=None, **_kw):
-        """xslt(self, _xslt, extensions=None, access_control=None, **_kw)
+    def xslt(self, _xslt, extensions=None, access_control=..., **_kw):
+        """xslt(self, _xslt, extensions=None, access_control=XSLTAccessControl.DENY_WRITE, **_kw)
 
         Transform this document using other document.
 
         xslt is a tree that should be XSLT
         keyword parameters are XSLT transformation parameters.
+
+        See the `XSLT` class for ``extensions`` and ``access_control``.
 
         Returns the transformed tree.
 
@@ -3126,6 +3167,9 @@ cdef public class _ElementTree [ type LxmlElementTreeType,
         class directly.
         """
         self._assertHasRoot()
+        if access_control is ...:
+            # The XSLTAccessControl class is only defined after this one.
+            access_control = XSLTAccessControl.DENY_WRITE
         style = XSLT(_xslt, extensions=extensions,
                      access_control=access_control)
         return style(self, **_kw)
@@ -3252,29 +3296,28 @@ cdef str _subtreePath(str root_path, str path):
     return '/' + step + path[len(root_path):]
 
 
-cdef int _treeLogPaths(_ListErrorLog error_log, xmlNode* c_root) except -1:
-    """Change the paths in the entries of 'error_log', which were found below (or at) the
-    element 'c_root', to their paths in the tree whose root element is 'c_root', as they
-    were when the validation used it as the root of a temporary document.
+cdef int _rebaseTreeLogPaths(list entries, xmlNode* c_root) except -1:
+    """Change the paths in the log entries, which were found below (or at) the element
+    'c_root', to their paths in the tree whose root element is 'c_root', as they were
+    when the validation used it as the root of a temporary document.
 
     This changes the entries in place, so no other thread may see them yet.
     """
     cdef _LogEntry entry
     cdef xmlChar* c_path
     root_path = _nodePath(c_root)
-    with cython.critical_section(error_log._entries):
-        for entry in error_log._entries:
-            if entry._c_path is NULL:
-                continue
-            path = funicode(entry._c_path)
-            if path != root_path and not path.startswith(root_path + '/'):
-                continue
-            path_utf8 = _utf8(_subtreePath(root_path, path))
-            c_path = tree.xmlStrdup(_xcstr(path_utf8))
-            if c_path is NULL:
-                raise MemoryError()
-            tree.xmlFree(entry._c_path)
-            entry._c_path = c_path
+    for entry in entries:
+        if entry._c_path is NULL:
+            continue
+        path = funicode(entry._c_path)
+        if path != root_path and not path.startswith(root_path + '/'):
+            continue
+        path_utf8 = _utf8(_subtreePath(root_path, path))
+        c_path = tree.xmlStrdup(_xcstr(path_utf8))
+        if c_path is NULL:
+            raise MemoryError()
+        tree.xmlFree(entry._c_path)
+        entry._c_path = c_path
     return 0
 
 

@@ -9,9 +9,11 @@ import sys
 import tempfile
 import unittest
 import threading
+import warnings
+from concurrent.futures import ThreadPoolExecutor, wait
 from queue import Queue, Empty
 
-from .common_imports import etree, HelperTestCase, BytesIO, IS_FT_PYTHON, IS_PYPY
+from .common_imports import etree, HelperTestCase, BytesIO, IS_FT_PYTHON, IS_PYPY, needs_feature
 
 
 class ThreadingTestCase(HelperTestCase):
@@ -82,6 +84,36 @@ class ThreadingTestCase(HelperTestCase):
 
         self._run_thread(run_thread)
         self.assertEqual(xml, tostring(main_root))
+
+    def test_thread_deepcopy_tree_while_other_thread_changes_it(self):
+        # copy.deepcopy() of an ElementTree copies the root element and the comments and
+        # processing instructions around it as the tree was at one time.  Here, another
+        # thread adds a processing instruction while deepcopy() creates the new root element.
+        import copy
+        run_thread = self._run_thread
+        copying = []
+
+        def add_pi():
+            tree.getroot().addprevious(self.etree.PI('added'))
+
+        class Lookup(self.etree.CustomElementClassLookup):
+            def lookup(self, node_type, document, namespace, name):
+                if copying and name == 'root':
+                    copying.clear()
+                    run_thread(add_pi)
+                return None
+
+        parser = self.etree.XMLParser()
+        parser.set_element_class_lookup(Lookup())
+        tree = self.etree.ElementTree(
+            self.etree.XML('<?first?><root><child/></root><!--last-->', parser))
+        copying.append(True)
+        copied = copy.deepcopy(tree)
+        self.assertEqual([], copying)
+        self.assertEqual(b'<?first?><root><child/></root><!--last-->',
+                         self.etree.tostring(copied))
+        self.assertEqual(b'<?first?><?added ?><root><child/></root><!--last-->',
+                         self.etree.tostring(tree))
 
     def test_concurrent_parser_feed(self):
         parser = self.etree.XMLParser()
@@ -269,7 +301,7 @@ class ThreadingTestCase(HelperTestCase):
         class PauseAtSecondError(self.etree.PyErrorLog):
             # The global error log of the validating thread receives each error.
             def receive(self, entry):
-                received.append(entry)
+                received.append(entry.path)
                 if len(received) == 2:
                     paused.set()
                     resume.wait()
@@ -291,9 +323,9 @@ class ThreadingTestCase(HelperTestCase):
             thread.join()
 
         self.assertEqual([False], valid)
-        self.assertEqual(2, len(received))
         paths = [entry.path for entry in schema.error_log]
         self.assertEqual(['/a/b[1]', '/a/b[2]'], paths)
+        self.assertEqual(paths, received)
         self.assertEqual([], [path for path in paths_meanwhile if path not in paths])
 
     def test_thread_xslt_attr_replace(self):
@@ -710,6 +742,55 @@ class ThreadingTestCase(HelperTestCase):
                 del el
         self._run_threads(10, testrun)
 
+    def test_concurrent_navigation_while_moving(self):
+        # Moving an element unlinks it for a moment before it gets linked at its new place,
+        # but other threads only find it between p1 and p2 or between q1 and q2.
+        root = self.etree.XML('<root><a><p1/><moving/><p2/></a><b><q1/><gap/><q2/></b></root>')
+        a, b = root
+        p1, moving, p2 = a
+        q1, gap, q2 = b
+
+        def move():
+            for _ in range(1000):
+                b.replace(gap, moving)
+                a.insert(1, gap)
+                a.replace(gap, moving)
+                b.insert(1, gap)
+
+        def navigate():
+            for _ in range(1000):
+                self.assertIn(moving.getparent(), (a, b))
+                self.assertIn(moving.getprevious(), (p1, q1))
+                self.assertIn(moving.getnext(), (p2, q2))
+                self.assertIn(next(moving.iterancestors(), None), (a, b))
+                self.assertIn(next(moving.itersiblings(preceding=True), None), (p1, q1))
+                self.assertIn(next(moving.itersiblings(), None), (p2, q2))
+
+        self._run_threads(4, navigate, main_func=move)
+        self.assertEqual([p1, moving, p2], list(a))
+        self.assertEqual([q1, gap, q2], list(b))
+
+    def test_concurrent_child_iteration_while_replacing_children(self):
+        # Replacing the children removes them all for a moment before it adds the new ones,
+        # but other threads always find children.
+        root = self.etree.XML('<root><el><c1/><c2/></el></root>')
+        el = root[0]
+        c1, c2 = el
+
+        def replace_children():
+            for _ in range(1000):
+                el[:] = [c2, c1]
+                el[:] = [c1, c2]
+
+        def iterate():
+            for _ in range(1000):
+                self.assertIn(next(el.iterchildren(), None), (c1, c2))
+                self.assertIn(next(el.iterchildren(reversed=True), None), (c1, c2))
+                self.assertIn(next(el.iterdescendants(), None), (c1, c2))
+
+        self._run_threads(4, iterate, main_func=replace_children)
+        self.assertEqual([c1, c2], list(el))
+
     def test_concurrent_class_lookup(self):
         XML = self.etree.XML
 
@@ -955,6 +1036,40 @@ class ThreadingTestCase(HelperTestCase):
         self.assertEqual('resolved', root[0].tag)
         self.assertEqual('value', doc.get('new-attribute'))
 
+    def test_parse_waits_for_parse_that_releases_names_dict(self):
+        # A parse that waits for a parse with the same parser in another thread must not
+        # own the names dict meanwhile: the other parse releases the dict while its
+        # file-like object runs, and must be able to own it again.
+        parser = self.etree.XMLParser()
+        chunks = [b'<parsed>'] + [b'<a/>'] * 2000 + [b'</parsed>']
+        started = threading.Event()
+        threads = []
+        results = {}
+
+        def parse_other():
+            started.set()
+            results['other'] = self.etree.fromstring('<other/>', parser).tag
+
+        class Source:
+            def read(self, size):
+                if not threads:
+                    thread = threading.Thread(target=parse_other, daemon=True)
+                    threads.append(thread)
+                    thread.start()
+                    started.wait()
+                return chunks.pop(0) if chunks else b''
+
+        def parse():
+            results['parsed'] = len(self.etree.parse(Source(), parser).getroot())
+
+        thread = threading.Thread(target=parse, daemon=True)
+        thread.start()
+        thread.join(60)  # time out after x seconds
+        self.assertFalse(thread.is_alive(), "deadlocked")
+        threads[0].join(60)
+        self.assertFalse(threads[0].is_alive(), "deadlocked")
+        self.assertEqual({'parsed': 2000, 'other': 'other'}, results)
+
     def test_file_like_waits_for_names_dict_user(self):
         # File-like objects can wait for threads that use the names dict.
         parser = self.etree.XMLParser()
@@ -1006,6 +1121,110 @@ class ThreadingTestCase(HelperTestCase):
         self.assertEqual(expected, etree.tostring(doc))
         self.assertEqual(expected, etree.tostring(results[0]))
         self.assertEqual(['new-child'], results[1])
+
+
+class WaitForReadersTestCase(HelperTestCase):
+    """Test which operations wait for other threads that read the document"""
+
+    def setUp(self):
+        super().setUp()
+        # XPath always waits while there are global extension functions.
+        for ns_uri in [
+                'http://codespeak.net/lxml/css/',  # lxml.cssselect
+                'http://schema.org/Movie',  # doctest of FunctionNamespace()
+                ]:
+            functions = etree.FunctionNamespace(ns_uri)
+            self.addCleanup(functions.update, functions.items())
+            functions.clear()
+
+    def _run_during_read(self, xml, operation, waits=True):
+        """Parse a document that has a comment below its root element, and run
+        operation(root) in another thread while this thread holds the read lock of the
+        document.  Check whether it waits for this thread to release the lock, and return
+        its result.
+        """
+        futures = []
+        finished = []
+
+        class Lookup(etree.CustomElementClassLookup):
+            # Called for the comment in root[:], which holds the read lock.
+            def lookup(self, node_type, document, namespace, name):
+                if node_type == 'comment' and not futures:
+                    futures.append(executor.submit(operation, root))
+                    finished.extend(wait(futures, timeout=0.1 if waits else 30).done)
+                return None
+
+        parser = etree.XMLParser()
+        parser.set_element_class_lookup(Lookup())
+        root = etree.XML(xml, parser)
+        with ThreadPoolExecutor() as executor:
+            root[:]
+        result = futures[0].result()
+        self.assertEqual([] if waits else futures, finished)
+        return result
+
+    def test_xpath(self):
+        xml = '<root><a><b/></a><!----></root>'
+        self.assertEqual(3, self._run_during_read(
+            xml, lambda root: root.xpath('count(//*)'), waits=False))
+        # For the tree of a subelement, its children move to a temporary root element.
+        self.assertEqual(2, self._run_during_read(
+            xml, lambda root: etree.ElementTree(root[0]).xpath('count(//*)')))
+
+    def test_relaxng_schema_subelement(self):
+        relaxng = self._run_during_read('''\
+<root>
+  <element name="a" xmlns="http://relaxng.org/ns/structure/1.0"><empty/></element><!---->
+</root>''', lambda root: etree.RelaxNG(root[0]))
+        self.assertTrue(relaxng.validate(etree.XML('<a/>')))
+        self.assertFalse(relaxng.validate(etree.XML('<b/>')))
+
+    def test_relaxng_subelement(self):
+        relaxng = etree.RelaxNG(etree.XML('''\
+<element name="a" xmlns="http://relaxng.org/ns/structure/1.0">
+  <element name="b"><empty/></element>
+</element>'''))
+        self.assertTrue(self._run_during_read(
+            '<root><a><b/></a><!----></root>', lambda root: relaxng.validate(root[0])))
+
+    @needs_feature("schematron")
+    def test_schematron_subelement(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', DeprecationWarning)
+            schematron = etree.Schematron(etree.XML('''\
+<schema xmlns="http://purl.oclc.org/dsdl/schematron">
+  <pattern name="p"><rule context="/a"><assert test="b">b is missing</assert></rule></pattern>
+</schema>'''))
+        self.assertTrue(self._run_during_read(
+            '<root><a><b/></a><!----></root>', lambda root: schematron.validate(root[0])))
+
+    def test_xmlschema_attribute_defaults(self):
+        schema = etree.XMLSchema(etree.XML('''\
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root"><xs:complexType>
+    <xs:attribute name="added" type="xs:string" default="yes"/>
+  </xs:complexType></xs:element>
+</xs:schema>'''), attribute_defaults=True)
+
+        def validate(root):
+            return schema.validate(root), root.get('added')
+
+        self.assertEqual((True, 'yes'), self._run_during_read('<root><!----></root>', validate))
+
+    def test_subelement_without_changes(self):
+        schema = etree.XMLSchema(etree.XML('''\
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="a"><xs:complexType><xs:sequence>
+    <xs:element name="b"/>
+  </xs:sequence></xs:complexType></xs:element>
+</xs:schema>'''))
+        for operation, result in [
+                (lambda root: etree.tostring(root[0], method='c14n'), b'<a><b></b></a>'),
+                (lambda root: etree.ElementTree(root[0]).getpath(root[0][0]), '/a/b'),
+                (lambda root: schema.validate(root[0]), True),
+                ]:
+            self.assertEqual(result, self._run_during_read(
+                '<root><a><b/></a><!----></root>', operation, waits=False))
 
 
 class ThreadPipelineTestCase(HelperTestCase):
@@ -1204,6 +1423,7 @@ class ThreadPipelineTestCase(HelperTestCase):
 def test_suite():
     suite = unittest.TestSuite()
     suite.addTests([unittest.defaultTestLoader.loadTestsFromTestCase(ThreadingTestCase)])
+    suite.addTests([unittest.defaultTestLoader.loadTestsFromTestCase(WaitForReadersTestCase)])
     suite.addTests([unittest.defaultTestLoader.loadTestsFromTestCase(ThreadPipelineTestCase)])
     return suite
 
