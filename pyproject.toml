@@ -42,7 +42,7 @@ environment.CFLAGS = "-O3 -g1 -pipe -fPIC -flto -DNDEBUG"
 environment.AR = "gcc-ar"
 environment.NM = "gcc-nm"
 environment.RANLIB = "gcc-ranlib"
-environment.LDFLAGS = "-fPIC -flto"
+environment.LDFLAGS = "-fPIC -flto=auto"
 environment.STATIC_DEPS = "true"
 environment.LXML_WITH_CYTHON = "true"
 
