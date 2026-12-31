@@ -529,6 +529,10 @@ cdef public class _Document [ type LxmlDocumentType, object LxmlDocument ]:
     cdef RWLock _lock
     # Short-lived lock to guard proxy link changes.
     cdef cython.pymutex _proxy_lock
+    # Keeps out other RelaxNG validations of the document while one temporarily changes
+    # the 'psvi' fields of its elements, see _validateRelaxNGKeepingPsvi().
+    cdef cython.pymutex _psvi_lock
+    cdef thread_id _psvi_lock_owner  # read by other threads
 
     def __dealloc__(self):
         # If there are no more references to the document, it is safe
@@ -570,33 +574,69 @@ cdef public class _Document [ type LxmlDocumentType, object LxmlDocument ]:
     cdef void unlock_proxies(self) noexcept:
         self._proxy_lock.release()
 
+    cdef bint lock_psvi(self) noexcept:
+        # Returns False if this thread holds the lock already, e.g. when a Python error log
+        # validates the document while it receives the errors of a validation.
+        cdef thread_id my_id = current_thread_id()
+        # Only this thread sets or clears its own id, so another value is stale at most.
+        if load_relaxed(&self._psvi_lock_owner) == my_id:
+            return False
+        self._psvi_lock.acquire()
+        store_relaxed(&self._psvi_lock_owner, my_id)
+        return True
+
+    cdef void unlock_psvi(self, bint locked) noexcept:
+        # Unlock after lock_psvi().
+        if locked:
+            store_relaxed(&self._psvi_lock_owner, 0)
+            self._psvi_lock.release()
+
     cdef void lock_read(self) noexcept:
         self._lock.lock_read()
 
     cdef void unlock_read(self) noexcept:
         self._lock.unlock_read()
 
-    cdef void lock_write(self) noexcept:
-        self._lock.lock_write()
+    cdef int lock_write(self) except -1:
+        # Raises RuntimeError if this thread holds the read lock and cannot upgrade it.
+        return self._lock.lock_write()
 
     cdef void unlock_write(self) noexcept:
         self._lock.unlock_write()
 
-    cdef void lock_fakedoc(self) noexcept:
-        # Explicit alias for locking when we create a 'fake root doc'.
+    cdef int lock_update(self) except -1:
+        # A read lock that keeps out writers, so that lock_write() can always upgrade it.
+        # Raises RuntimeError if this thread holds the read lock and cannot upgrade it.
+        return self._lock.lock_update()
+
+    cdef void unlock_update(self) noexcept:
+        self._lock.unlock_update()
+
+    cdef int lock_fakedoc(self, xmlNode* c_node, bint with_siblings=True) except -1:
+        # Lock the document for _plainFakeRootDoc(c_node, with_siblings), which changes
+        # the tree (and thus needs the write lock) unless 'c_node' is the root element.
+        # Returns 1 if it took the write lock.  _plainFakeRootDoc() checks again,
+        # under the lock, whether it needs to change the tree.
         self._lock.lock_read()
-
-    cdef void unlock_fakedoc(self) noexcept:
-        # Explicit alias for locking when we create a 'fake root doc'.
+        if not _needsFakeRootDoc(self._c_doc, c_node, with_siblings):
+            return 0
         self._lock.unlock_read()
+        self._lock.lock_write()
+        return 1
 
-    cdef void lock_write_with(self, _Document second_doc) noexcept:
+    cdef void unlock_fakedoc(self, bint write_locked) noexcept:
+        # Unlock after lock_fakedoc().
+        if write_locked:
+            self._lock.unlock_write()
+        else:
+            self._lock.unlock_read()
+
+    cdef int lock_write_with(self, _Document second_doc) except -1:
         """Lock two documents for writing at the same time.
         """
         if second_doc is None or self._lock is second_doc._lock:
-            self._lock.lock_write()
-        else:
-            self._lock.lock_write_with(second_doc._lock)
+            return self._lock.lock_write()
+        return self._lock.lock_write_with(second_doc._lock)
 
     cdef void unlock_write_with(self, _Document second_doc) noexcept:
         """Unlock two documents for writing after locking them at the same time.
@@ -1315,11 +1355,13 @@ cdef public class _Element [ type LxmlElementType, object LxmlElement ]:
                 element_doc = element._doc
                 if element_doc is not last_element_doc and element_doc is not locked_main_doc:
                     # Most likely, all elements will come from a single document, so try to lock it only once.
+                    # (Locking may raise, so remember the documents only once they are locked.)
                     if last_element_doc is not None:
                         last_element_doc.unlock_write()
+                        last_element_doc = None
                     if locked_main_doc is None:
+                        self._doc.lock_write_with(element_doc)
                         locked_main_doc = self._doc
-                        locked_main_doc.lock_write_with(element_doc)
                     else:
                         # FIXME: we do not follow the locking order in "lock_write_with()"" here.
                         element_doc.lock_write()
@@ -2416,7 +2458,7 @@ cdef _get_node_content(element: _Element):
         doc.unlock_read()
 
 
-cdef int _set_node_content(element: _Element, bytes value) noexcept:
+cdef int _set_node_content(element: _Element, bytes value) except -2:
     cdef const_xmlChar* c_text = NULL
     cdef Py_ssize_t length = 0
 
@@ -2818,13 +2860,9 @@ cdef public class _ElementTree [ type LxmlElementTreeType,
                 raise ValueError("Cannot enable XML declaration in C14N")
 
             if method == 'c14n':
-                doc = self._context_node._doc
-                doc.lock_read()
-                try:
-                    _tofilelikeC14N(file, self._context_node, exclusive, with_comments,
-                                    compression, inclusive_ns_prefixes)
-                finally:
-                    doc.unlock_read()
+                # _tofilelikeC14N() locks the document itself.
+                _tofilelikeC14N(file, self._context_node, exclusive, with_comments,
+                                compression, inclusive_ns_prefixes)
             else:  # c14n2
                 with _open_utf8_file(file, compression=compression) as f:
                     target = C14NWriterTarget(
@@ -2887,7 +2925,6 @@ cdef public class _ElementTree [ type LxmlElementTreeType,
         """
         cdef _Document doc
         cdef _Element root
-        cdef xmlDoc* c_doc
         _assertValidNode(element)
         if self._context_node is not None:
             root = self._context_node
@@ -2902,21 +2939,11 @@ cdef public class _ElementTree [ type LxmlElementTreeType,
         if element._doc is not doc:
             raise ValueError, "Element is not in this tree."
 
-        doc.lock_fakedoc()
+        doc.lock_read()
         try:
-            c_doc = _fakeRootDoc(doc, root._c_node)
-            c_path = tree.xmlGetNodePath(element._c_node)
-            _destroyFakeDoc(doc._c_doc, c_doc)
+            return _treeNodePath(root._c_node, element._c_node)
         finally:
-            doc.unlock_fakedoc()
-
-        if c_path is NULL:
-            raise MemoryError()
-        try:
-            path = funicode(c_path)
-        finally:
-            tree.xmlFree(c_path)
-        return path
+            doc.unlock_read()
 
     def getelementpath(self, _Element element not None):
         """getelementpath(self, element)
@@ -3256,13 +3283,73 @@ cdef public class _ElementTree [ type LxmlElementTreeType,
         if compression is None or compression < 0:
             compression = 0
 
-        doc = self._context_node._doc
-        doc.lock_read()
-        try:
-            _tofilelikeC14N(file, self._context_node, exclusive, with_comments,
-                            compression, inclusive_ns_prefixes)
-        finally:
-            doc.unlock_read()
+        # _tofilelikeC14N() locks the document itself.
+        _tofilelikeC14N(file, self._context_node, exclusive, with_comments,
+                        compression, inclusive_ns_prefixes)
+
+
+cdef str _nodePath(xmlNode* c_node):
+    cdef xmlChar* c_path = tree.xmlGetNodePath(c_node)
+    if c_path is NULL:
+        raise MemoryError()
+    try:
+        return funicode(c_path)
+    finally:
+        tree.xmlFree(c_path)
+
+
+cdef str _treeNodePath(xmlNode* c_root, xmlNode* c_node):
+    """Return the XPath of 'c_node' in a tree whose root is 'c_root', i.e. the one that
+    xmlGetNodePath() returns while 'c_root' is the root element of its document, without
+    making it the root element (which would change the tree, see _plainFakeRootDoc()).
+    """
+    cdef xmlNode* c_parent = NULL
+    if (c_root.type == tree.XML_ELEMENT_NODE and
+            tree.xmlDocGetRootElement(c_root.doc) is not c_root):
+        c_parent = c_node
+        while c_parent is not NULL and c_parent is not c_root:
+            c_parent = c_parent.parent
+    path = _nodePath(c_node)
+    if c_parent is NULL:
+        # 'c_root' is the root element, or 'c_node' is outside of the tree
+        return path
+    return _subtreePath(_nodePath(c_root), path)
+
+
+cdef str _subtreePath(str root_path, str path):
+    """Turn the 'path' of a node below (or at) the element at 'root_path' into its path
+    in the tree whose root element is that element.
+    """
+    # As the root element, it has no index, and the path continues as in the document.
+    step = root_path[root_path.rfind('/') + 1:]
+    if step.endswith(']'):
+        step = step[:step.rfind('[')]
+    return '/' + step + path[len(root_path):]
+
+
+cdef int _rebaseTreeLogPaths(list entries, xmlNode* c_root) except -1:
+    """Change the paths in the log entries, which were found below (or at) the element
+    'c_root', to their paths in the tree whose root element is 'c_root', as they were
+    when the validation used it as the root of a temporary document.
+
+    This changes the entries in place, so no other thread may see them yet.
+    """
+    cdef _LogEntry entry
+    cdef xmlChar* c_path
+    root_path = _nodePath(c_root)
+    for entry in entries:
+        if entry._c_path is NULL:
+            continue
+        path = funicode(entry._c_path)
+        if path != root_path and not path.startswith(root_path + '/'):
+            continue
+        path_utf8 = _utf8(_subtreePath(root_path, path))
+        c_path = tree.xmlStrdup(_xcstr(path_utf8))
+        if c_path is NULL:
+            raise MemoryError()
+        tree.xmlFree(entry._c_path)
+        entry._c_path = c_path
+    return 0
 
 
 cdef _ElementTree _elementTreeFactory(_Document doc, _Element context_node):

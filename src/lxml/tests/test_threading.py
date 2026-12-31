@@ -3,15 +3,19 @@ Tests for thread usage in lxml.etree.
 """
 
 
+import faulthandler
 import os
 import re
 import sys
 import tempfile
+import time
 import unittest
 import threading
+import warnings
+from concurrent.futures import ThreadPoolExecutor, wait
 from queue import Queue, Empty
 
-from .common_imports import etree, HelperTestCase, BytesIO, IS_FT_PYTHON, IS_PYPY
+from .common_imports import etree, HelperTestCase, BytesIO, IS_FT_PYTHON, IS_PYPY, needs_feature
 
 
 class ThreadingTestCase(HelperTestCase):
@@ -281,6 +285,51 @@ class ThreadingTestCase(HelperTestCase):
                 self.assertIn(':ERROR:XSLT:', str(error))
             last_log = log
 
+    def test_thread_xmlschema_subelement_error_log(self):
+        # A thread that reads the error log of a shared schema while another thread
+        # validates a sub-element with it sees only the paths in the validated tree.
+        schema = self.etree.XMLSchema(self.etree.XML('''\
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="a"><xs:complexType><xs:sequence>
+    <xs:element name="b" type="xs:integer" maxOccurs="unbounded"/>
+  </xs:sequence></xs:complexType></xs:element>
+</xs:schema>'''))
+        root = self.etree.XML('<r><a/><a><b>x</b><b>y</b></a></r>')
+        paused = threading.Event()
+        resume = threading.Event()
+        received = []
+        valid = []
+
+        class PauseAtSecondError(self.etree.PyErrorLog):
+            # The global error log of the validating thread receives each error.
+            def receive(self, entry):
+                received.append(entry.path)
+                if len(received) == 2:
+                    paused.set()
+                    resume.wait()
+
+        def validate():
+            try:
+                self.etree.use_global_python_log(PauseAtSecondError())
+                valid.append(schema.validate(root[1]))
+            finally:
+                paused.set()
+
+        thread = threading.Thread(target=validate)
+        thread.start()
+        try:
+            paused.wait()
+            paths_meanwhile = [entry.path for entry in schema.error_log]
+        finally:
+            resume.set()
+            thread.join()
+
+        self.assertEqual([False], valid)
+        paths = [entry.path for entry in schema.error_log]
+        self.assertEqual(['/a/b[1]', '/a/b[2]'], paths)
+        self.assertEqual(paths, received)
+        self.assertEqual([], [path for path in paths_meanwhile if path not in paths])
+
     def test_thread_xslt_attr_replace(self):
         # this is the only case in XSLT where the result tree can be
         # modified in-place
@@ -371,6 +420,376 @@ class ThreadingTestCase(HelperTestCase):
                 done.set()
 
         self._run_threads(4, read, main_func=transform)
+
+    def test_thread_xslt_extension_waits_for_reader(self):
+        # An extension function that waits for another thread that reads a document of the
+        # parser of the input document (here: the default parser of this thread).
+        XML = self.etree.XML
+        other = XML('<other><child/></other>')
+        threads = []
+
+        def read_in_thread(context):
+            result = []
+            thread = threading.Thread(target=lambda: result.append(other[0].tag))
+            threads.append(thread)
+            thread.start()
+            # The time limit only bounds the time it takes to fail.
+            thread.join(60)
+            return result[0] if result else 'deadlock'
+
+        transform = self.etree.XSLT(XML(b'''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:test="testns">
+  <xsl:output method="text"/>
+  <xsl:template match="/"><xsl:value-of select="test:read-in-thread()"/></xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'read-in-thread'): read_in_thread})
+
+        try:
+            result = str(transform(XML('<a/>')))
+        finally:
+            for thread in threads:
+                thread.join()
+        self.assertEqual('child', result)
+
+    def test_thread_xslt_extension_element_waits_for_reader(self):
+        # Like an extension function, an extension element waits for another thread that reads
+        # a document of the parser of the input document.
+        etree = self.etree
+        other = etree.XML('<other><child/></other>')
+        threads = []
+
+        class ReadInThread(etree.XSLTExtension):
+            def execute(self, context, self_node, input_node, output_parent):
+                result = []
+                thread = threading.Thread(target=lambda: result.append(other[0].tag))
+                threads.append(thread)
+                thread.start()
+                # The time limit only bounds the time it takes to fail.
+                thread.join(60)
+                output_parent.append(etree.Element(result[0] if result else 'deadlock'))
+
+        transform = etree.XSLT(etree.XML(b'''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:test="testns" extension-element-prefixes="test">
+  <xsl:template match="/"><out><test:read-in-thread/></out></xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'read-in-thread'): ReadInThread()})
+
+        try:
+            result = transform(etree.XML('<a/>'))
+        finally:
+            for thread in threads:
+                thread.join()
+        self.assertEqual(['child'], [el.tag for el in result.getroot()])
+
+    def test_thread_xslt_resolver_waits_for_reader(self):
+        # A resolver that waits for another thread that reads a document of the parser of the
+        # input document.
+        etree = self.etree
+        other = etree.XML('<other><child/></other>')
+        threads = []
+
+        class ReadInThread(etree.Resolver):
+            def resolve(self, url, pubid, context):
+                result = []
+                thread = threading.Thread(target=lambda: result.append(other[0].tag))
+                threads.append(thread)
+                thread.start()
+                # The time limit only bounds the time it takes to fail.
+                thread.join(60)
+                return self.resolve_string(f'<{result[0] if result else "deadlock"}/>', context)
+
+        parser = etree.XMLParser()
+        parser.resolvers.add(ReadInThread())
+        transform = etree.XSLT(etree.XML(b'''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:output method="text"/>
+  <xsl:template match="/"><xsl:value-of select="name(document('doc.xml')/*)"/></xsl:template>
+</xsl:stylesheet>''', parser))
+
+        try:
+            result = str(transform(etree.XML('<a/>')))
+        finally:
+            for thread in threads:
+                thread.join()
+        self.assertEqual('child', result)
+
+    def test_thread_xslt_extension_waits_for_relaxng_validations(self):
+        # An extension function that waits for other threads that validate the input document
+        # with RelaxNG at the same time, which must not change the ids of generate-id() that
+        # libxslt keeps in the nodes of the input document.
+        etree = self.etree
+        root = etree.XML('<r>' + '<a><b/></a>' * 500 + '</r>')
+        relaxng = etree.RelaxNG(etree.XML('''\
+<element name="r" xmlns="http://relaxng.org/ns/structure/1.0">
+  <zeroOrMore><element name="a"><element name="b"><empty/></element></element></zeroOrMore>
+</element>'''))
+        thread_count = 4
+        threads = []
+
+        def validate_in_threads(context):
+            start = threading.Barrier(thread_count)
+            results = []
+
+            def validate():
+                start.wait(60)
+                results.append(all([relaxng.validate(root) for _ in range(20)]))
+
+            validators = [threading.Thread(target=validate) for _ in range(thread_count)]
+            threads.extend(validators)
+            for thread in validators:
+                thread.start()
+            for thread in validators:
+                # The time limit only bounds the time it takes to fail.
+                thread.join(60)
+            return str(results == [True] * thread_count)
+
+        transform = etree.XSLT(etree.XML(b'''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:test="testns">
+  <xsl:template match="/">
+    <out>
+      <xsl:for-each select="//*"><id><xsl:value-of select="generate-id()"/></id></xsl:for-each>
+      <valid><xsl:value-of select="test:validate-in-threads()"/></valid>
+      <xsl:for-each select="//*"><id><xsl:value-of select="generate-id()"/></id></xsl:for-each>
+    </out>
+  </xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'validate-in-threads'): validate_in_threads})
+
+        try:
+            # (Races between the validations show up more reliably in several runs.)
+            for _ in range(5):
+                result = transform(root).getroot()
+                self.assertEqual('True', result.findtext('valid'))
+                ids = [id_element.text for id_element in result.iterfind('id')]
+                self.assertEqual(1001, len(set(ids[:1001])))
+                self.assertEqual(ids[:1001], ids[1001:])
+        finally:
+            for thread in threads:
+                thread.join()
+
+    def test_thread_xslt_extension_waits_for_overlapping_relaxng_validations(self):
+        # Like above, but the second validation starts while the first one reports an error,
+        # and ends after it.  The document has no names dict, whose lock would keep the
+        # validations apart.
+        etree = self.etree
+        style = etree.XML(b'''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>''')
+        root = etree.XSLT(style)(style, profile_run=True).xslt_profile.getroot()
+        self.assertEqual('profile', root.tag)
+        root[:] = []
+        for tag in ('valid', 'invalid'):
+            etree.SubElement(root, tag)
+        schema = etree.XML('''\
+<element name="profile" xmlns="http://relaxng.org/ns/structure/1.0">
+  <zeroOrMore><element name="valid"><empty/></element></zeroOrMore>
+</element>''')
+        second_error = threading.Event()
+        results = []
+
+        def start_second():
+            if second.ident is None:
+                second.start()
+                # (This wait only ends early if the validations are not kept apart.)
+                second_error.wait(0.5)
+
+        def wait_for_first():
+            second_error.set()
+            # The time limit only bounds the time it takes to fail.
+            first.join(60)
+
+        def validate(relaxng, on_error):
+            class Log(etree.PyErrorLog):
+                def receive(self, entry):
+                    on_error()
+
+            # The global error log is local to this thread.
+            etree.use_global_python_log(Log())
+            results.append(relaxng.validate(root))
+
+        first, second = [
+            threading.Thread(target=validate, args=(etree.RelaxNG(schema), on_error), daemon=True)
+            for on_error in (start_second, wait_for_first)]
+
+        def validate_in_threads(context):
+            first.start()
+            for thread in (first, second):
+                thread.join(60)
+            return True
+
+        transform = etree.XSLT(etree.XML(b'''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:test="testns">
+  <xsl:template match="/">
+    <out>
+      <xsl:for-each select="//*"><id><xsl:value-of select="generate-id()"/></id></xsl:for-each>
+      <xsl:if test="test:validate-in-threads()">
+        <xsl:for-each select="//*"><id><xsl:value-of select="generate-id()"/></id></xsl:for-each>
+      </xsl:if>
+    </out>
+  </xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'validate-in-threads'): validate_in_threads})
+
+        ids = [id_element.text for id_element in transform(root).getroot()]
+        self.assertEqual([False, False], results)
+        self.assertEqual(3, len(set(ids[:3])))
+        self.assertEqual(ids[:3], ids[3:])
+
+    def test_thread_xslt_while_init_transforms_twice(self):
+        # The _init() method of an element runs while its thread reads the document, so that
+        # transformations in there upgrade the read lock.  Another thread that transforms a
+        # document of the same parser waits for the first one to end, and must not stop this
+        # thread when the second one follows immediately.
+        etree = self.etree
+        transforming = threading.Event()
+
+        def take_time(context):
+            transforming.set()
+            # CPython passes a mutex on to a thread that waited for more than 1 ms.
+            time.sleep(0.01)
+            return 'done'
+
+        transform = etree.XSLT(etree.XML(b'''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:test="testns">
+  <xsl:output method="text"/>
+  <xsl:template match="/"><xsl:value-of select="test:take-time()"/></xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'take-time'): take_time})
+        results = []
+
+        class TransformingElement(etree.ElementBase):
+            def _init(self):
+                if self.tag == 'child':
+                    tree = self.getroottree()
+                    transform(tree)
+                    try:
+                        transform(tree)
+                    except RuntimeError:
+                        pass  # The other thread took the lock before.
+
+        parser = etree.XMLParser()
+        parser.set_element_class_lookup(
+            etree.ElementDefaultClassLookup(element=TransformingElement))
+        root, other = [etree.XML('<root><child/></root>', parser) for _ in range(2)]
+
+        def transform_other():
+            transforming.wait()
+            results.append(str(transform(other)))
+
+        thread = threading.Thread(target=transform_other)
+        # (Also stops this process if a thread spins without releasing the GIL.)
+        faulthandler.dump_traceback_later(60, exit=True, file=sys.__stderr__)
+        try:
+            thread.start()
+            self.assertEqual('child', root[0].tag)
+            thread.join()
+        finally:
+            faulthandler.cancel_dump_traceback_later()
+        self.assertEqual(['done'], results)
+
+    def test_thread_xslt_extensions_concurrent_readers(self):
+        # Transformations with extension functions let other threads read their input documents
+        # while the extension functions run, but not while libxslt changes the input documents
+        # (it unlinks the DOCTYPE, numbers the elements for sorting nodes in document order and
+        # keeps the ids of generate-id() in the nodes).
+        XML = self.etree.XML
+        tostring = self.etree.tostring
+        style = self.etree.XSLT(XML(b'''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:test="testns">
+  <xsl:template match="/">
+    <out><xsl:value-of select="test:count(//b | //a)"/>
+      <xsl:for-each select="//a"><id><xsl:value-of select="generate-id()"/></id></xsl:for-each>
+    </out>
+  </xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'count'): lambda context, nodes: len(nodes)})
+
+        def make_doc():
+            return self.etree.ElementTree(XML(
+                '<?pi x?><!DOCTYPE r [<!ELEMENT r ANY>]><r>' + '<a><b/></a>' * 10 + '</r>'))
+
+        transformed = make_doc()
+        style(transformed)
+        serialised = {tostring(make_doc()), tostring(transformed)}
+        docs = [make_doc() for _ in range(10)]
+        done = threading.Event()
+
+        def read():
+            while not done.is_set():
+                for doc in docs:
+                    self.assertEqual(['a', 'b'] * 10, [el.tag for el in doc.xpath('//b | //a')])
+                    self.assertIn(tostring(doc), serialised)
+
+        def transform():
+            try:
+                for _ in range(5):
+                    for doc in docs:
+                        out = style(doc).getroot()
+                        self.assertEqual('20', out.text)
+                        self.assertEqual(10, len({id_element.text for id_element in out}))
+            finally:
+                done.set()
+
+        self._run_threads(4, read, main_func=transform)
+
+    def _run_xslt_modifying_with_writers(self, make_stylesheet):
+        # Transformations whose Python extensions modify a document of the parser of their input
+        # documents while other threads keep waiting to modify it.
+        XML = self.etree.XML
+        other = XML('<other n="0"/>')
+        docs = [XML('<a/>') for _ in range(20)]  # same parser (and lock) as 'other'
+        done = threading.Event()
+
+        def modify():
+            other.set('n', str(int(other.get('n')) + 1))
+
+        style = make_stylesheet(modify)
+
+        def write():
+            while not done.is_set():
+                other.set('w', 'x')
+
+        def transform():
+            try:
+                for doc in docs:
+                    self.assertEqual('out', style(doc).getroot().tag)
+            finally:
+                done.set()
+
+        self._run_threads(2, write, main_func=transform)
+        self.assertEqual('20', other.get('n'))
+
+    def test_thread_xslt_extension_element_modifies_with_writers(self):
+        etree = self.etree
+
+        def make_stylesheet(modify):
+            class Modify(etree.XSLTExtension):
+                def execute(self, context, self_node, input_node, output_parent):
+                    modify()
+
+            return etree.XSLT(etree.XML(b'''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:ext="testns" extension-element-prefixes="ext">
+  <xsl:template match="/"><out><ext:modify/></out></xsl:template>
+</xsl:stylesheet>'''), regexp=False, extensions={('testns', 'modify'): Modify()})
+
+        self._run_xslt_modifying_with_writers(make_stylesheet)
+
+    def test_thread_xslt_global_function_modifies_with_writers(self):
+        etree = self.etree
+        namespace = etree.FunctionNamespace('testns-global-modify')
+
+        def make_stylesheet(modify):
+            namespace['modify'] = lambda context: modify() or 'ok'
+            return etree.XSLT(etree.XML(b'''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:g="testns-global-modify">
+  <xsl:template match="/"><out><xsl:value-of select="g:modify()"/></out></xsl:template>
+</xsl:stylesheet>'''), regexp=False)
+
+        try:
+            self._run_xslt_modifying_with_writers(make_stylesheet)
+        finally:
+            del namespace['modify']
 
     def test_thread_xslt_extension_with_waiting_writer(self):
         # Another thread starts to wait for the lock of the input's parser while an extension
@@ -1023,6 +1442,38 @@ class ThreadingTestCase(HelperTestCase):
         self.assertFalse(threads[0].is_alive(), "deadlocked")
         self.assertEqual({'parsed': 2000, 'other': 'other'}, results)
 
+    def test_relaxng_schemas_in_extension_function(self):
+        # Compiling a schema while holding the lock of a document does not wait for another
+        # thread that waits for this lock to compile the document as a schema.
+        etree = self.etree
+        xml = b'<element name="a" xmlns="http://relaxng.org/ns/structure/1.0"><empty/></element>'
+        root = etree.fromstring(xml, etree.XMLParser())
+        threads = []
+        schemas = []
+
+        def compile_schema(root):
+            schemas.append(etree.RelaxNG(root))
+
+        def compile_schemas(context):
+            thread = threading.Thread(target=compile_schema, args=[root], daemon=True)
+            threads.append(thread)
+            thread.start()
+            thread.join(0.1)  # give it time to wait for the lock
+            compile_schema(etree.fromstring(xml))
+            return True
+
+        def evaluate():
+            root.xpath('test:compile-schemas()', namespaces={'test': 'testns'},
+                       extensions={('testns', 'compile-schemas'): compile_schemas})
+
+        thread = threading.Thread(target=evaluate, daemon=True)
+        thread.start()
+        thread.join(60)  # time out after x seconds
+        self.assertFalse(thread.is_alive(), "deadlocked")
+        threads[0].join(60)
+        self.assertFalse(threads[0].is_alive(), "deadlocked")
+        self.assertEqual(2, len(schemas))
+
     def test_file_like_waits_for_names_dict_user(self):
         # File-like objects can wait for threads that use the names dict.
         parser = self.etree.XMLParser()
@@ -1074,6 +1525,140 @@ class ThreadingTestCase(HelperTestCase):
         self.assertEqual(expected, etree.tostring(doc))
         self.assertEqual(expected, etree.tostring(results[0]))
         self.assertEqual(['new-child'], results[1])
+
+
+class WaitForReadersTestCase(HelperTestCase):
+    """Test which operations wait for other threads that read the document"""
+
+    def setUp(self):
+        super().setUp()
+        # XPath always waits while there are global extension functions.
+        for ns_uri in [
+                'http://codespeak.net/lxml/css/',  # lxml.cssselect
+                'http://schema.org/Movie',  # doctest of FunctionNamespace()
+                ]:
+            functions = etree.FunctionNamespace(ns_uri)
+            self.addCleanup(functions.update, functions.items())
+            functions.clear()
+
+    def _run_during_read(self, xml, operation, waits=True):
+        """Parse a document that has a comment below its root element, and run
+        operation(root) in another thread while this thread holds the read lock of the
+        document.  Check whether it waits for this thread to release the lock, and return
+        its result.
+        """
+        futures = []
+        finished = []
+
+        class Lookup(etree.CustomElementClassLookup):
+            # Called for the comment in root[:], which holds the read lock.
+            def lookup(self, node_type, document, namespace, name):
+                if node_type == 'comment' and not futures:
+                    futures.append(executor.submit(operation, root))
+                    finished.extend(wait(futures, timeout=0.1 if waits else 30).done)
+                return None
+
+        parser = etree.XMLParser()
+        parser.set_element_class_lookup(Lookup())
+        root = etree.XML(xml, parser)
+        with ThreadPoolExecutor() as executor:
+            root[:]
+        result = futures[0].result()
+        self.assertEqual([] if waits else futures, finished)
+        return result
+
+    def test_xpath(self):
+        xml = '<root><a><b/></a><!----></root>'
+        self.assertEqual(3, self._run_during_read(
+            xml, lambda root: root.xpath('count(//*)'), waits=False))
+        # For the tree of a subelement, its children move to a temporary root element.
+        self.assertEqual(2, self._run_during_read(
+            xml, lambda root: etree.ElementTree(root[0]).xpath('count(//*)')))
+
+    def test_relaxng_schema_subelement(self):
+        relaxng = self._run_during_read('''\
+<root>
+  <element name="a" xmlns="http://relaxng.org/ns/structure/1.0"><empty/></element><!---->
+</root>''', lambda root: etree.RelaxNG(root[0]))
+        self.assertTrue(relaxng.validate(etree.XML('<a/>')))
+        self.assertFalse(relaxng.validate(etree.XML('<b/>')))
+
+    def test_relaxng_subelement(self):
+        relaxng = etree.RelaxNG(etree.XML('''\
+<element name="a" xmlns="http://relaxng.org/ns/structure/1.0">
+  <element name="b"><empty/></element>
+</element>'''))
+        self.assertTrue(self._run_during_read(
+            '<root><a><b/></a><!----></root>', lambda root: relaxng.validate(root[0])))
+
+    @needs_feature("schematron")
+    def test_schematron_subelement(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', DeprecationWarning)
+            schematron = etree.Schematron(etree.XML('''\
+<schema xmlns="http://purl.oclc.org/dsdl/schematron">
+  <pattern name="p"><rule context="/a"><assert test="b">b is missing</assert></rule></pattern>
+</schema>'''))
+        self.assertTrue(self._run_during_read(
+            '<root><a><b/></a><!----></root>', lambda root: schematron.validate(root[0])))
+
+    def test_xmlschema_attribute_defaults(self):
+        schema = etree.XMLSchema(etree.XML('''\
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root"><xs:complexType>
+    <xs:attribute name="added" type="xs:string" default="yes"/>
+  </xs:complexType></xs:element>
+</xs:schema>'''), attribute_defaults=True)
+
+        def validate(root):
+            return schema.validate(root), root.get('added')
+
+        self.assertEqual((True, 'yes'), self._run_during_read('<root><!----></root>', validate))
+
+    def test_subelement_without_changes(self):
+        schema = etree.XMLSchema(etree.XML('''\
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="a"><xs:complexType><xs:sequence>
+    <xs:element name="b"/>
+  </xs:sequence></xs:complexType></xs:element>
+</xs:schema>'''))
+        for operation, result in [
+                (lambda root: etree.tostring(root[0], method='c14n'), b'<a><b></b></a>'),
+                (lambda root: etree.ElementTree(root[0]).getpath(root[0][0]), '/a/b'),
+                (lambda root: schema.validate(root[0]), True),
+                ]:
+            self.assertEqual(result, self._run_during_read(
+                '<root><a><b/></a><!----></root>', operation, waits=False))
+
+    def _validate_with_ids(self, validator):
+        # Validation adds attributes to the ID and IDREF tables of the document.
+        def validate(root):
+            return root, validator.validate(root)
+
+        root, is_valid = self._run_during_read(
+            '<r><e id="i1" ref="i2"/><e id="i2" ref="i1"/><!----></r>', validate)
+        self.assertTrue(is_valid)
+        self.assertEqual([root[0]], root.xpath("id('i1')"))
+
+    def test_xmlschema_with_ids(self):
+        self._validate_with_ids(etree.XMLSchema(etree.XML('''\
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="r"><xs:complexType><xs:sequence>
+    <xs:element name="e" maxOccurs="unbounded"><xs:complexType>
+      <xs:attribute name="id" type="xs:ID"/><xs:attribute name="ref" type="xs:IDREF"/>
+    </xs:complexType></xs:element>
+  </xs:sequence></xs:complexType></xs:element>
+</xs:schema>''')))
+
+    def test_relaxng_with_ids(self):
+        self._validate_with_ids(etree.RelaxNG(etree.XML('''\
+<element name="r" xmlns="http://relaxng.org/ns/structure/1.0"
+         datatypeLibrary="http://www.w3.org/2001/XMLSchema-datatypes">
+  <oneOrMore><element name="e">
+    <attribute name="id"><data type="ID"/></attribute>
+    <attribute name="ref"><data type="IDREF"/></attribute>
+  </element></oneOrMore>
+</element>''')))
 
 
 class ThreadPipelineTestCase(HelperTestCase):
@@ -1272,6 +1857,7 @@ class ThreadPipelineTestCase(HelperTestCase):
 def test_suite():
     suite = unittest.TestSuite()
     suite.addTests([unittest.defaultTestLoader.loadTestsFromTestCase(ThreadingTestCase)])
+    suite.addTests([unittest.defaultTestLoader.loadTestsFromTestCase(WaitForReadersTestCase)])
     suite.addTests([unittest.defaultTestLoader.loadTestsFromTestCase(ThreadPipelineTestCase)])
     return suite
 

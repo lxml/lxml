@@ -142,6 +142,7 @@ cdef class Schematron(_Validator):
         cdef _Element root_node
         cdef xmlDoc* c_doc
         cdef schematron.xmlSchematronValidCtxt* valid_ctxt
+        cdef bint write_locked
         cdef int ret
 
         assert self._c_schema is not NULL, "Schematron instance not initialised"
@@ -153,7 +154,11 @@ cdef class Schematron(_Validator):
         if valid_ctxt is NULL:
             raise MemoryError()
 
-        doc.lock_fakedoc()
+        try:
+            write_locked = doc.lock_fakedoc(root_node._c_node)
+        except BaseException:
+            schematron.xmlSchematronFreeValidCtxt(valid_ctxt)
+            raise
         try:
             self._error_log.clear()
             # Need a cast here because older libxml2 releases do not use 'const' in the functype.
@@ -164,7 +169,7 @@ cdef class Schematron(_Validator):
                 ret = schematron.xmlSchematronValidateDoc(valid_ctxt, c_doc)
             _destroyFakeDoc(doc._c_doc, c_doc)
         finally:
-            doc.unlock_fakedoc()
+            doc.unlock_fakedoc(write_locked)
             schematron.xmlSchematronFreeValidCtxt(valid_ctxt)
 
         if ret == -1:
