@@ -12,9 +12,14 @@ unset GITHUB_API_TOKEN  # remove from env
 # Set up compilers
 if [ -z "${OS_NAME##ubuntu*}" ]; then
   echo "Installing requirements [apt]"
-  sudo apt-add-repository -y "ppa:ubuntu-toolchain-r/test"
   sudo apt-get update -y -q
-  sudo apt-get install -y -q ccache gcc-$GCC_VERSION || exit 1
+  # The Ubuntu package mirrors sometimes fail for a few minutes.
+  for retry_after_seconds in 30 60 120 ""; do
+    sudo apt-get install -y -q ccache gcc-$GCC_VERSION && break
+    [ -n "$retry_after_seconds" ] || exit 1
+    echo "apt-get install failed, retrying in $retry_after_seconds seconds"
+    sleep $retry_after_seconds
+  done
   if [ -n "${STATIC_DEPS##true}" ]; then
     # Ubuntu 22.04 has libxml2 2.9.13, Ubuntu 24.04 has 2.9.14, Ubuntu 26.04 has libxml2-16
     sudo apt-get install -y -q  libxml2-16  libxml2-dev  libxslt1.1  libxslt1-dev \
@@ -67,7 +72,7 @@ python -m pip install -U beautifulsoup4 cssselect html5lib rnc2rng ${EXTRA_DEPS}
 python -m pip install --no-deps lxml_html_clean || exit 1
 
 if [[ "$COVERAGE" == "true" ]]; then
-  python -m pip install "coverage<5" || exit 1
+  python -m pip install coverage || exit 1
 fi
 
 # Build

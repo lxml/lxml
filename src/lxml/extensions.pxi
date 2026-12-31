@@ -552,12 +552,14 @@ cdef class _ExsltRegExp:
             results = [ result.group() ]
             results.extend( result.groups('') )
         result_list = []
+        # The matches go into a new document of the thread's default parser, without taking its
+        # lock (as 'elem.text = ...' would): an XPath evaluation over another document of that
+        # parser holds it for reading.
         root = Element('matches')
         for s_match in results:
             if isinstance(s_match, tuple):
                 s_match = ''.join(s_match)
-            elem = _makeSubElement(root, 'match')
-            elem.text = s_match
+            elem = _makeSubElement(root, 'match', s_match)
             result_list.append(elem)
         return result_list
 
@@ -691,7 +693,9 @@ cdef _unpackNodeSetEntry(list results, xmlNode* c_node, _Document doc,
             # XPath: only runs when extensions create or copy trees
             #        -> we store Python refs to these, so that is OK
             # XSLT: can it leak when merging trees from multiple sources?
+            names_dict = doc.lock_dict()
             c_node = tree.xmlDocCopyNode(c_node, doc._c_doc, 1)
+            _unlockDict(names_dict)
             if not c_node:
                 raise MemoryError()
             # FIXME: call _instantiateElementFromXPath() instead?
@@ -742,7 +746,9 @@ cdef _Element _instantiateElementFromXPath(xmlNode* c_node, _Document doc,
         if node_doc is None:
             # not from a known document at all! => can only make a
             # safety copy here
+            names_dict = doc.lock_dict()
             c_node = tree.xmlDocCopyNode(c_node, doc._c_doc, 1)
+            _unlockDict(names_dict)
             if not c_node:
                 raise MemoryError()
         else:

@@ -153,8 +153,8 @@ cdef _tostring(_Element element, encoding, doctype, method,
             result = <bytes>(<unsigned char*>tree.xmlBufContent(
                 c_result_buffer))[:tree.xmlBufUse(c_result_buffer)]
     finally:
-        error_result = tree.xmlOutputBufferClose(c_buffer)
-    if error_result == -1:
+        error_result = _closeOutputBuffer(c_buffer)
+    if error_result != xmlerror.XML_ERR_OK:
         _raiseSerialisationError(error_result)
     return result
 
@@ -174,7 +174,7 @@ cdef bytes _tostringC14N(element_or_tree, bint exclusive, bint with_comments, in
         doc = element._doc
         doc.lock_fakedoc()
         try:
-            c_doc = _plainFakeRootDoc(doc._c_doc, element._c_node, 0)
+            c_doc = _plainFakeRootDoc(doc, element._c_node, 0)
         except:
             doc.unlock_fakedoc()
             raise
@@ -186,7 +186,9 @@ cdef bytes _tostringC14N(element_or_tree, bint exclusive, bint with_comments, in
         c_doc = doc._c_doc
 
     try:
-        c_inclusive_ns_prefixes = _convert_ns_prefixes(c_doc.dict, inclusive_ns_prefixes) if inclusive_ns_prefixes else NULL
+        c_inclusive_ns_prefixes = (
+            _convert_ns_prefixes(doc, inclusive_ns_prefixes)
+            if inclusive_ns_prefixes else NULL)
         with nogil:
             byte_count = c14n.xmlC14NDocDumpMemory(
                 c_doc, NULL, exclusive, c_inclusive_ns_prefixes, with_comments, &c_buffer)
@@ -219,6 +221,24 @@ cdef _raiseSerialisationError(int error_result):
     if message is None:
         message = f"unknown error {error_result}"
     raise SerialisationError, message
+
+
+cdef int _closeOutputBuffer(tree.xmlOutputBuffer* c_buffer) noexcept nogil:
+    """Close an output buffer and return its error code, XML_ERR_OK if writing succeeded.
+
+    Closing writes the data that is still buffered, which can fail as well.
+    xmlOutputBufferClose() returns the number of bytes written or an error:
+    the negative error code since libxml2 2.13, -1 before.  Older libxml2 versions
+    could also return a negative number of bytes for large outputs (LP#1570388).
+    """
+    cdef int error_result = c_buffer.error
+    cdef int result = tree.xmlOutputBufferClose(c_buffer)
+    if result < 0 and error_result == xmlerror.XML_ERR_OK:
+        if _LIBXML_VERSION_INT >= 21300:
+            error_result = -result
+        elif result == -1:
+            error_result = -1
+    return error_result
 
 
 ############################################################
@@ -333,9 +353,16 @@ cdef void _writeDtdToBuffer(tree.xmlOutputBuffer* c_buffer,
 
     cdef const_xmlChar* public_id = c_dtd.ExternalID
     cdef const_xmlChar* sys_url = c_dtd.SystemID
-    if public_id and public_id[0] == b'\0':
+    cdef bint html_output = c_method == OUTPUT_METHOD_HTML
+    # An HTML parser ends the declaration at the first '>', also inside the
+    # quoted identifier, so the rest of it would become document content.
+    # Identifiers set through DocInfo reject '>', but a parsed document can
+    # carry one, and an HTML declaration cannot hold it at all.
+    if public_id and (public_id[0] == b'\0' or (
+            html_output and cstring_h.strchr(<const char*> public_id, b'>'))):
         public_id = NULL
-    if sys_url and sys_url[0] == b'\0':
+    if sys_url and (sys_url[0] == b'\0' or (
+            html_output and cstring_h.strchr(<const char*> sys_url, b'>'))):
         sys_url = NULL
 
     if public_id:
@@ -658,7 +685,7 @@ cdef class _FilelikeWriter:
             raise IOError, "Could not create I/O writer context."
         return c_buffer
 
-    cdef int write(self, char* c_buffer, int size) noexcept:
+    cdef int write(self, const char* c_buffer, int size) noexcept:
         try:
             if self._filelike is None:
                 raise IOError, "File is already closed"
@@ -667,7 +694,7 @@ cdef class _FilelikeWriter:
                 py_buffer = <bytes>c_buffer[:size]
                 self._filelike.write(py_buffer)
             else:
-                self._mview.point_buffer(c_buffer, size)
+                self._mview.point_buffer(<char*>c_buffer, size)
                 self._filelike.write(self._mview)
         except:
             size = -1
@@ -689,7 +716,7 @@ cdef class _FilelikeWriter:
             return retval  # and swallow any further exceptions
 
 
-cdef int _writeFilelikeWriter(void* ctxt, char* c_buffer, int length) noexcept:
+cdef int _writeFilelikeWriter(void* ctxt, const char* c_buffer, int length) noexcept:
     return (<_FilelikeWriter>ctxt).write(c_buffer, length)
 
 
@@ -770,14 +797,7 @@ cdef int _serialise_node(tree.xmlOutputBuffer* c_buffer, const_xmlChar* c_doctyp
     _writeNodeToBuffer(
         c_buffer, c_node, c_enc, c_doctype, c_method,
         write_xml_declaration, write_doctype, pretty_print, with_tail, standalone)
-    error_result = c_buffer.error
-    if error_result == xmlerror.XML_ERR_OK:
-        error_result = tree.xmlOutputBufferClose(c_buffer)
-        if error_result != -1:
-            error_result = xmlerror.XML_ERR_OK
-    else:
-        tree.xmlOutputBufferClose(c_buffer)
-    return error_result
+    return _closeOutputBuffer(c_buffer)
 
 
 cdef _FilelikeWriter _create_output_buffer(
@@ -826,7 +846,9 @@ cdef _FilelikeWriter _create_output_buffer(
     return writer
 
 
-cdef xmlChar **_convert_ns_prefixes(tree.xmlDict* c_dict, ns_prefixes) except NULL:
+cdef xmlChar **_convert_ns_prefixes(_Document doc, ns_prefixes) except NULL:
+    """Look up the prefixes in the names dict of the document.
+    """
     cdef size_t i, num_ns_prefixes = len(ns_prefixes)
     # Need to allocate one extra memory block to handle last NULL entry
     c_ns_prefixes = <xmlChar **>python.lxml_malloc(num_ns_prefixes + 1, sizeof(xmlChar*))
@@ -835,15 +857,18 @@ cdef xmlChar **_convert_ns_prefixes(tree.xmlDict* c_dict, ns_prefixes) except NU
     i = 0
     try:
         for prefix in ns_prefixes:
-             prefix_utf = _utf8(prefix)
-             c_prefix_len = len(prefix_utf)
-             if c_prefix_len > limits.INT_MAX:
+            prefix_utf = _utf8(prefix)
+            c_prefix_len = len(prefix_utf)
+            if c_prefix_len > limits.INT_MAX:
                 raise ValueError("Prefix too long")
-             c_prefix = tree.xmlDictExists(c_dict, _xcstr(prefix_utf), <int> c_prefix_len)
-             if c_prefix:
-                 # unknown prefixes do not need to get serialised
-                 c_ns_prefixes[i] = <xmlChar*>c_prefix
-                 i += 1
+            names_dict = doc.lock_dict()
+            c_prefix = tree.xmlDictExists(
+                doc._c_doc.dict, _xcstr(prefix_utf), <int> c_prefix_len)
+            _unlockDict(names_dict)
+            if c_prefix:
+                # unknown prefixes do not need to get serialised
+                c_ns_prefixes[i] = <xmlChar*>c_prefix
+                i += 1
     except:
         python.lxml_free(c_ns_prefixes)
         raise
@@ -866,10 +891,10 @@ cdef _tofilelikeC14N(f, _Element element, bint exclusive, bint with_comments,
     doc.lock_fakedoc()
     try:
         c_base_doc = element._c_node.doc
-        c_doc = _fakeRootDoc(c_base_doc, element._c_node)
+        c_doc = _fakeRootDoc(doc, element._c_node)
 
         c_inclusive_ns_prefixes = (
-            _convert_ns_prefixes(c_doc.dict, inclusive_ns_prefixes)
+            _convert_ns_prefixes(doc, inclusive_ns_prefixes)
             if inclusive_ns_prefixes else NULL)
 
         f = _getFSPathOrObject(f)
@@ -896,11 +921,11 @@ cdef _tofilelikeC14N(f, _Element element, bint exclusive, bint with_comments,
                         c_doc, NULL, exclusive, c_inclusive_ns_prefixes,
                         with_comments, c_buffer)
             finally:
-                error = tree.xmlOutputBufferClose(c_buffer)
+                error = _closeOutputBuffer(c_buffer)
             if bytes_count < 0:
                 error = bytes_count
-            elif error != -1:
-                error = xmlerror.XML_ERR_OK
+            elif error != xmlerror.XML_ERR_OK:
+                error = -1
         else:
             raise TypeError(f"File or filename expected, got '{python._fqtypename(f)}'")
     finally:
@@ -1775,10 +1800,7 @@ cdef class _IncrementalFileWriter:
                 raise LxmlSyntaxError("no content written")
             if self._element_stack:
                 raise LxmlSyntaxError("pending open tags on close")
-        error_result = self._c_out.error
-        close_error_result = tree.xmlOutputBufferClose(self._c_out)
-        if error_result == xmlerror.XML_ERR_OK and close_error_result == -1:
-            error_result = -1
+        error_result = _closeOutputBuffer(self._c_out)
         self._status = WRITER_FINISHED
         self._c_out = NULL
         del self._element_stack[:]

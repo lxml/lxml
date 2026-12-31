@@ -48,6 +48,7 @@ cdef class XMLSchema(_Validator):
 
         cdef xmlschema.xmlSchemaParserCtxt* parser_ctxt
         cdef xmlDoc* c_doc
+        cdef _ParserContext implied_context
 
         self._add_attribute_defaults = attribute_defaults
         _Validator.__init__(self)
@@ -57,7 +58,7 @@ cdef class XMLSchema(_Validator):
             root_node = _rootNodeOrRaise(etree)
             doc.lock_read()
             try:
-                c_doc = _copyDocRoot(doc._c_doc, root_node._c_node)
+                c_doc = _copyDocRoot(doc._c_doc, root_node._c_node, doc)
             finally:
                 doc.unlock_read()
             self._doc = _documentFactory(c_doc, doc._parser)
@@ -81,23 +82,27 @@ cdef class XMLSchema(_Validator):
             parser_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>self._error_log)
 
         try:
-            if self._doc is not None:
-                # calling xmlSchemaParse on a schema with imports or
-                # includes will cause libxml2 to create an internal
-                # context for parsing, so push an implied context to route
-                # resolve requests to the document's parser
-                __GLOBAL_PARSER_CONTEXT.pushImpliedContextFromParser(self._doc._parser)
+            # calling xmlSchemaParse on a schema with imports or
+            # includes will cause libxml2 to create an internal
+            # context for parsing, so push an implied context to route
+            # resolve requests to the document's parser (the default parser
+            # for a file name), which also decides about network access.
+            __GLOBAL_PARSER_CONTEXT.pushImpliedContextFromParser(
+                self._doc._parser if self._doc is not None
+                else __GLOBAL_PARSER_CONTEXT.getDefaultParser())
 
             with nogil:
                 old_resource_loader = _register_xmlschema_resource_loader(parser_ctxt)
                 self._c_schema = xmlschema.xmlSchemaParse(parser_ctxt)
                 _reset_resource_loader(old_resource_loader)
 
-            if self._doc is not None:
-                __GLOBAL_PARSER_CONTEXT.popImpliedContext()
+            implied_context = __GLOBAL_PARSER_CONTEXT.popImpliedContext()
 
         finally:
             xmlschema.xmlSchemaFreeParserCtxt(parser_ctxt)
+
+        # Raise the exception of a failed resolver here, not in the next run of the parser.
+        implied_context._raise_if_stored()
 
         if self._c_schema is NULL:
             raise XMLSchemaParseError(
@@ -144,10 +149,15 @@ cdef class XMLSchema(_Validator):
             xmlschema.xmlSchemaSetValidStructuredErrors(
                 valid_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>self._error_log)
 
-            c_doc = _fakeRootDoc(doc._c_doc, root_node._c_node)
-            with nogil:
-                ret = xmlschema.xmlSchemaValidateDoc(valid_ctxt, c_doc)
-            _destroyFakeDoc(doc._c_doc, c_doc)
+            # Validation can add attributes and IDs, which use the names dict.
+            names_dict = doc.lock_dict_owned()
+            try:
+                c_doc = _fakeRootDoc(doc, root_node._c_node)
+                with nogil:
+                    ret = xmlschema.xmlSchemaValidateDoc(valid_ctxt, c_doc)
+                _destroyFakeDoc(doc._c_doc, c_doc)
+            finally:
+                _unlockDictOwned(names_dict)
         finally:
             doc.unlock_fakedoc()
             xmlschema.xmlSchemaFreeValidCtxt(valid_ctxt)

@@ -209,7 +209,7 @@ cdef class _ReadOnlyProxy:
         try:
             if self._c_node is NULL:
                 return self
-            c_doc = _copyDocRoot(self._c_node.doc, self._c_node)  # recursive
+            c_doc = _copyDocRoot(self._c_node.doc, self._c_node, None)  # recursive
             new_doc = _documentFactory(c_doc, None)
         finally:
             self._lock.unlock_read()

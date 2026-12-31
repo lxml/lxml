@@ -7,6 +7,8 @@ import unittest
 import textwrap
 import sys
 import gzip
+import os
+import tempfile
 
 from .common_imports import etree, HelperTestCase, BytesIO, _bytes
 from .dummy_http_server import webserver, HTTPRequestCollector
@@ -126,6 +128,81 @@ class HttpIOTestCase(HelperTestCase):
                 self.assertEqual(2, len(responses))  # nothing read
             else:
                 self.assertTrue(False)
+
+    _IMPORTED_SCHEMA = (
+        b'<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:imp">'
+        b'<xs:element name="i"/></xs:schema>')
+
+    def _schema_importing(self, url, parser=None):
+        return self.etree.XML(
+            '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">'
+            f'<xs:import namespace="urn:imp" schemaLocation="{url}"/>'
+            '<xs:element name="root"/></xs:schema>', parser)
+
+    @needs_http
+    def test_xmlschema_import_no_network(self):
+        # LP#1234114: libxml2 loads imported schemas with a parser of its own, which allowed
+        # network access although the parser of the schema did not.
+        handler = HTTPRequestCollector(self._IMPORTED_SCHEMA)
+        with webserver(handler) as host_url:
+            self.etree.XMLSchema(self._schema_importing(host_url + 'imp.xsd'))
+        self.assertEqual([], handler.requests)
+
+    @needs_http
+    def test_xmlschema_import_network(self):
+        handler = HTTPRequestCollector(self._IMPORTED_SCHEMA)
+        parser = self.etree.XMLParser(no_network=False)
+        with webserver(handler) as host_url:
+            self.etree.XMLSchema(self._schema_importing(host_url + 'imp.xsd', parser))
+        self.assertEqual([('/imp.xsd', [])], handler.requests)
+
+    @needs_http
+    def test_xmlschema_file_import_no_network(self):
+        handler = HTTPRequestCollector(self._IMPORTED_SCHEMA)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            filename = os.path.join(temp_dir, 'schema.xsd')
+            with webserver(handler) as host_url:
+                self.etree.ElementTree(self._schema_importing(host_url + 'imp.xsd')).write(filename)
+                self.etree.XMLSchema(file=filename)
+        self.assertEqual([], handler.requests)
+
+    _INCLUDED_GRAMMAR = (
+        b'<grammar xmlns="http://relaxng.org/ns/structure/1.0">'
+        b'<start><element name="i"><empty/></element></start></grammar>')
+
+    def _grammar_including(self, url, parser=None):
+        return self.etree.XML(
+            '<grammar xmlns="http://relaxng.org/ns/structure/1.0">'
+            f'<include href="{url}"/></grammar>', parser)
+
+    @needs_http
+    def test_relaxng_include_no_network(self):
+        # libxml2 loads included grammars with a parser of its own, which allowed network
+        # access although the parser of the schema did not.
+        handler = HTTPRequestCollector(self._INCLUDED_GRAMMAR)
+        with webserver(handler) as host_url:
+            self.assertRaises(self.etree.RelaxNGParseError,
+                              self.etree.RelaxNG, self._grammar_including(host_url + 'inc.rng'))
+        self.assertEqual([], handler.requests)
+
+    @needs_http
+    def test_relaxng_include_network(self):
+        handler = HTTPRequestCollector(self._INCLUDED_GRAMMAR)
+        parser = self.etree.XMLParser(no_network=False)
+        with webserver(handler) as host_url:
+            schema = self.etree.RelaxNG(self._grammar_including(host_url + 'inc.rng', parser))
+        self.assertEqual([('/inc.rng', [])], handler.requests)
+        self.assertTrue(schema.validate(self.etree.XML('<i/>')))
+
+    @needs_http
+    def test_relaxng_file_include_no_network(self):
+        handler = HTTPRequestCollector(self._INCLUDED_GRAMMAR)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            filename = os.path.join(temp_dir, 'schema.rng')
+            with webserver(handler) as host_url:
+                self.etree.ElementTree(self._grammar_including(host_url + 'inc.rng')).write(filename)
+                self.assertRaises(self.etree.RelaxNGParseError, self.etree.RelaxNG, file=filename)
+        self.assertEqual([], handler.requests)
 
 
 def test_suite():

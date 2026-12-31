@@ -11,10 +11,10 @@ import contextlib
 
 from io import BytesIO
 from textwrap import dedent
-from tempfile import NamedTemporaryFile, mkdtemp
+from tempfile import NamedTemporaryFile, TemporaryDirectory, mkdtemp
 
 from .common_imports import (
-    etree, HelperTestCase, fileInTestDir, make_doctest, SimpleFSPath
+    etree, HelperTestCase, fileInTestDir, make_doctest, path2url, SimpleFSPath
 )
 
 
@@ -229,6 +229,14 @@ class ETreeXSLTTestCase(HelperTestCase):
             finally:
                 os.rmdir(tempdir)
 
+    @unittest.skipUnless(os.path.exists('/dev/full'), "needs /dev/full")
+    def test_xslt_write_output_disk_full(self):
+        # Writing to /dev/full fails with ENOSPC.  The small result stays in the
+        # output buffer until the file gets closed.
+        with self._xslt_setup(expected='') as res:
+            self.assertRaises(OSError, res[0].write_output, '/dev/full')
+            res[0] = ''
+
     def test_xslt_unicode(self):
         expected = '''
             <?xml version="1.0"?>
@@ -384,6 +392,25 @@ class ETreeXSLTTestCase(HelperTestCase):
 ''',
                           str(res))
 
+    def test_xslt_string_parameters_computed_names(self):
+        # Names that a transformation with parameters creates at runtime
+        # must stay valid in the result trees.
+        tree = self.parse('<a/>')
+        style = self.parse('''\
+<xsl:stylesheet version="1.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:param name="p" select="'x'"/>
+  <xsl:template match="/">
+    <out><xsl:element name="{concat('computed_', $p)}">
+      <xsl:attribute name="{concat('attr_', $p)}">v</xsl:attribute></xsl:element></out>
+  </xsl:template>
+</xsl:stylesheet>''')
+        st = etree.XSLT(style)
+        results = [st(tree, p=etree.XSLT.strparam(f"name{i}")) for i in range(5)]
+        for i, res in enumerate(results):
+            self.assertEqual(f'<out><computed_name{i} attr_name{i}="v"/></out>'.encode(),
+                             etree.tostring(res.getroot()))
+
     def test_xslt_parameter_invalid(self):
         tree = self.parse('<a><b>B</b><c>C</c></a>')
         style = self.parse('''\
@@ -516,6 +543,27 @@ class ETreeXSLTTestCase(HelperTestCase):
         res = st(tree)
         self.assertEqual('<html><body>B</body></html>',
                           str(res).strip())
+
+    def test_xslt_strip_space_element_input(self):
+        # libxslt removes the whitespace text nodes that xsl:strip-space strips from the input
+        # tree, here from the children of elements that are not the root element (LP#583249).
+        root = etree.XML('<root> <a> <b/> <c/> </a> <d> </d> </root>')
+        a, d = root
+        st = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:strip-space elements="*"/>
+  <xsl:template match="/"><out><xsl:copy-of select="*"/></out></xsl:template>
+</xsl:stylesheet>'''))
+
+        self.assertEqual(b'<out><a><b/><c/></a></out>', etree.tostring(st(a)))
+        self.assertEqual(['b', 'c'], [child.tag for child in a])
+        self.assertEqual(['c', 'b'], [child.tag for child in reversed(a)])
+
+        self.assertEqual(b'<out><d/></out>', etree.tostring(st(d)))
+        self.assertEqual(0, len(d))
+        self.assertIsNone(d.text)
+
+        self.assertEqual(b'<root> <a><b/><c/></a> <d/> </root>', etree.tostring(root))
 
     def test_xslt_include(self):
         tree = etree.parse(fileInTestDir('test1.xslt'))
@@ -895,6 +943,70 @@ class ETreeXSLTTestCase(HelperTestCase):
         xslt = etree.XSLT(etree.parse(fileInTestDir("test-document.xslt")),
                           access_control=access_control)
         self.assertRaises(etree.XSLTApplyError, xslt, etree.XML('<a/>'))
+
+    def _test_xslt_write(self, **kwargs):
+        """Return whether a stylesheet can write a file, and if not, the exception."""
+        with TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "written.xml")
+            xslt = etree.XML('''\
+<xsl:stylesheet version="1.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:exsl="http://exslt.org/common"
+    extension-element-prefixes="exsl">
+  <xsl:param name="path"/>
+  <xsl:template match="/">
+    <result><exsl:document href="{$path}"><written/></exsl:document></result>
+  </xsl:template>
+</xsl:stylesheet>''')
+            path_param = etree.XSLT.strparam(path2url(path))
+            document = etree.ElementTree(etree.XML('<a/>'))
+
+            results = []
+            for transform in (
+                lambda: etree.XSLT(xslt, **kwargs)(document, path=path_param),
+                lambda: document.xslt(xslt, path=path_param, **kwargs),
+            ):
+                exception = None
+                try:
+                    result = transform()
+                    self.assertEqual(result.getroot().tag, 'result')
+                except etree.XSLTApplyError as exc:
+                    exception = exc
+                written = os.path.exists(path)
+                if written:
+                    os.unlink(path)
+                results.append((written, exception))
+
+            # XSLT() and ElementTree.xslt() behave in the same way.
+            self.assertEqual(results[0][0], results[1][0])
+            self.assertEqual(str(results[0][1]), str(results[1][1]))
+            return results[0]
+
+    def test_xslt_document_write_default(self):
+        written, exception = self._test_xslt_write()
+        self.assertFalse(written)
+        self.assertIn('denied', str(exception))
+
+    def test_xslt_document_write_deny(self):
+        written, exception = self._test_xslt_write(access_control=etree.XSLTAccessControl.DENY_WRITE)
+        self.assertFalse(written)
+        self.assertIn('denied', str(exception))
+
+    def test_xslt_document_write_allow(self):
+        written, exception = self._test_xslt_write(access_control=etree.XSLTAccessControl(write_file=True))
+        self.assertTrue(written)
+        self.assertIsNone(exception)
+
+    def test_xslt_document_write_no_access_control(self):
+        written, exception = self._test_xslt_write(access_control=None)
+        self.assertTrue(written)
+        self.assertIsNone(exception)
+
+    def test_xslt_document_parse_default(self):
+        xslt = etree.XSLT(etree.parse(fileInTestDir("test-document.xslt")))
+        result = xslt(etree.XML('<a/>'))
+        self.assertEqual(result.getroot()[0].tag,
+                         '{http://www.w3.org/1999/XSL/Transform}stylesheet')
 
     def test_xslt_access_control_repr(self):
         access_control = etree.XSLTAccessControl.DENY_ALL
@@ -1422,6 +1534,53 @@ class ETreeXSLTExtFuncTestCase(HelperTestCase):
         result = tree.xslt(style)
         self.assertEqual(self._rootstring(result),
                           b'<A>X</A>')
+
+    def test_extension_appends_to_element_input(self):
+        # The input element is not the root element, so its children belong to a temporary
+        # root node while the stylesheet runs, and the extension function appends to the
+        # element itself.
+        root = etree.XML('<root><a><b/></a></root>')
+        a = root[0]
+
+        def append(ctxt, elements):
+            etree.SubElement(elements[0], 'c')
+            return len(elements[0])
+
+        style = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:myns="testns"
+    exclude-result-prefixes="myns">
+  <xsl:template match="/"><A><xsl:value-of select="myns:append(*)"/></A></xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'append'): append})
+
+        self.assertEqual(b'<A>2</A>', etree.tostring(style(a)))
+        self.assertEqual(['c', 'b'], [child.tag for child in reversed(a)])
+        etree.SubElement(a, 'd')
+        self.assertEqual(['b', 'c', 'd'], [child.tag for child in a])
+
+    def test_extension_uses_stripped_element_input(self):
+        # LP#583249: xsl:strip-space removes whitespace from the children of the input
+        # element (not the root element) before the extension function uses the element.
+        root = etree.XML('<root><a> <b/> </a></root>')
+        a = root[0]
+
+        def append(ctxt):
+            etree.SubElement(a, 'c')
+            return ' '.join(child.tag for child in a)
+
+        style = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:myns="testns"
+    exclude-result-prefixes="myns">
+  <xsl:strip-space elements="*"/>
+  <xsl:template match="/"><A><xsl:value-of select="myns:append()"/></A></xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'append'): append})
+
+        self.assertEqual(b'<A>b c</A>', etree.tostring(style(a)))
+        self.assertEqual(['b', 'c'], [child.tag for child in a])
+        self.assertEqual(b'<root><a><b/><c/></a></root>', etree.tostring(root))
 
     def test_variable_result_tree_fragment(self):
         tree = self.parse('<a><b>B</b><b/></a>')

@@ -48,17 +48,22 @@ cdef class RelaxNG(_Validator):
         cdef _Element root_node
         cdef xmlDoc* fake_c_doc = NULL
         cdef relaxng.xmlRelaxNGParserCtxt* parser_ctxt = NULL
+        cdef _ParserContext implied_context
         _Validator.__init__(self)
         if etree is not None:
             doc = _documentOrRaise(etree)
             root_node = _rootNodeOrRaise(etree)
             doc.lock_fakedoc()
             try:
-                fake_c_doc = _fakeRootDoc(doc._c_doc, root_node._c_node)
+                fake_c_doc = _fakeRootDoc(doc, root_node._c_node)
             except:
                 doc.unlock_fakedoc()
                 raise
+            # libxml2 parses a copy of the document, so the resolvers that it calls
+            # while parsing do not run under the document lock.
             parser_ctxt = relaxng.xmlRelaxNGNewDocParserCtxt(fake_c_doc)
+            _destroyFakeDoc(doc._c_doc, fake_c_doc)
+            doc.unlock_fakedoc()
         elif file is not None:
             if isinstance(file, str):
                 if file[-4:].lower() == '.rnc':
@@ -84,27 +89,36 @@ cdef class RelaxNG(_Validator):
             raise RelaxNGParseError, "No tree or file given"
 
         if parser_ctxt is NULL:
-            if fake_c_doc is not NULL:
-                _destroyFakeDoc(doc._c_doc, fake_c_doc)
-                doc.unlock_fakedoc()
             raise RelaxNGParseError(
                 self._error_log._buildExceptionMessage(
                     "Document is not parsable as Relax NG"),
                 self._error_log)
 
-        # Need a cast here because older libxml2 releases do not use 'const' in the functype.
-        relaxng.xmlRelaxNGSetParserStructuredErrors(
-            parser_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>self._error_log)
-        _connectGenericErrorLog(self._error_log, xmlerror.XML_FROM_RELAXNGP)
-        old_resource_loader = _register_relaxng_resource_loader(parser_ctxt)
-        self._c_schema = relaxng.xmlRelaxNGParse(parser_ctxt)
-        _reset_resource_loader(old_resource_loader)
-        _connectGenericErrorLog(None)
+        try:
+            # libxml2 parses included and referenced schemas (and a schema file name) with
+            # parser contexts of its own, so push an implied context to route their resolve
+            # requests to the document's parser (the default parser for a file name), which
+            # also decides about network access.
+            __GLOBAL_PARSER_CONTEXT.pushImpliedContextFromParser(
+                doc._parser if doc is not None else __GLOBAL_PARSER_CONTEXT.getDefaultParser())
 
-        relaxng.xmlRelaxNGFreeParserCtxt(parser_ctxt)
-        if fake_c_doc is not NULL:
-            _destroyFakeDoc(doc._c_doc, fake_c_doc)
-            doc.unlock_fakedoc()
+            # Need a cast here because older libxml2 releases do not use 'const' in the functype.
+            relaxng.xmlRelaxNGSetParserStructuredErrors(
+                parser_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>self._error_log)
+            _connectGenericErrorLog(self._error_log, xmlerror.XML_FROM_RELAXNGP)
+            with nogil:
+                # free the GIL as libxml2 reads the included schemas here (e.g. over HTTP)
+                old_resource_loader = _register_relaxng_resource_loader(parser_ctxt)
+                self._c_schema = relaxng.xmlRelaxNGParse(parser_ctxt)
+                _reset_resource_loader(old_resource_loader)
+            _connectGenericErrorLog(None)
+
+            implied_context = __GLOBAL_PARSER_CONTEXT.popImpliedContext()
+        finally:
+            relaxng.xmlRelaxNGFreeParserCtxt(parser_ctxt)
+
+        # Raise the exception of a failed resolver here, not in the next run of the parser.
+        implied_context._raise_if_stored()
 
         if self._c_schema is NULL:
             raise RelaxNGParseError(
@@ -142,10 +156,15 @@ cdef class RelaxNG(_Validator):
             relaxng.xmlRelaxNGSetValidStructuredErrors(
                 valid_ctxt, <xmlerror.xmlStructuredErrorFunc> _receiveError, <void*>self._error_log)
             _connectGenericErrorLog(self._error_log, xmlerror.XML_FROM_RELAXNGV)
-            c_doc = _fakeRootDoc(doc._c_doc, root_node._c_node)
-            with nogil:
-                ret = relaxng.xmlRelaxNGValidateDoc(valid_ctxt, c_doc)
-            _destroyFakeDoc(doc._c_doc, c_doc)
+            # Validation can add IDs, which libxml2 < 2.13 adds to the names dict.
+            names_dict = doc.lock_dict_owned()
+            try:
+                c_doc = _fakeRootDoc(doc, root_node._c_node)
+                with nogil:
+                    ret = relaxng.xmlRelaxNGValidateDoc(valid_ctxt, c_doc)
+                _destroyFakeDoc(doc._c_doc, c_doc)
+            finally:
+                _unlockDictOwned(names_dict)
         finally:
             doc.unlock_fakedoc()
             _connectGenericErrorLog(None)

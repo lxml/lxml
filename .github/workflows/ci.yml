@@ -32,6 +32,13 @@ jobs:
     uses: ./.github/workflows/cache_libs.yml
     secrets: inherit
 
+  # A call of its own that no job "needs", so that no job waits for a macOS runner.
+  cache_libs_macos:
+    uses: ./.github/workflows/cache_libs.yml
+    with:
+      targets: '[{"os": "macos-latest"}]'
+    secrets: inherit
+
   ci:
     needs: [ cache_libs ]
 
@@ -173,7 +180,7 @@ jobs:
           - os: ubuntu-latest
             python-version: pypy-3.11
             #python-version: pypy-3.11
-            allowed_failure: true
+            #allowed_failure: true
             env: {
               STATIC_DEPS: true,
               LIBXML2_VERSION: "",
@@ -198,11 +205,11 @@ jobs:
           - os: ubuntu-latest
             python-version: pypy-3.11
             env: { STATIC_DEPS: false }
-            allowed_failure: true
+            #allowed_failure: true
           - os: ubuntu-latest
             python-version: pypy-3.12
             env: { STATIC_DEPS: false }
-            allowed_failure: true
+            #allowed_failure: true
 
           # MacOS sub-jobs
           # ==============
@@ -260,7 +267,7 @@ jobs:
             libs/*.xz
             libs/*.gz
             libs/*.zip
-          key: libs-${{ runner.os }}-${{ runner.arch }}-${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}-${{ env.LIBICONV_VERSION }}-${{ env.ZLIB_VERSION }}
+          key: libs-${{ runner.os }}-${{ contains(matrix.only, 'win32') && 'i686' || '' }}-${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}-${{ env.LIBICONV_VERSION }}-${{ env.ZLIB_VERSION }}
 
       - name: Run CI
         continue-on-error: ${{ matrix.allowed_failure || false }}
@@ -293,11 +300,15 @@ jobs:
         run: |
           (sudo apt-get update  &&  sudo apt-get install -y  libxml2-16 libxml2-dev libxslt1.1 libxslt1-dev \
             ||  sudo apt-get install -y  libxml2 libxml2-dev libxslt1.1 libxslt1-dev) &
+          apt_pid=$!
           (python -m pip install -U  pip setuptools  && \
             python -m pip install -U  -r requirements.txt  -r docs-requirements.txt  -r test-requirements.txt  && \
             python -m pip install --no-deps  lxml_html_clean \
             ) &
-          wait
+          pip_pid=$!
+          # A bare "wait" returns 0 even if one of them failed.
+          wait $apt_pid
+          wait $pip_pid
 
       - name: Build docs
         run: CFLAGS="-O1 -g2 -fPIC"  make html
