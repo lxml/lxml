@@ -106,6 +106,46 @@ class ObjectifyTestCase(HelperTestCase):
 
         super().tearDown()
 
+    @unittest.skipIf(not __debug__, "lxml checks element proxies with assertions")
+    def test_uninitialised_element(self):
+        # Element proxies that were never initialised (created with __new__()) raise instead of
+        # crashing.
+        def new(cls):
+            return cls.__new__(cls)
+
+        path = objectify.ObjectPath('root.child')
+        for cls in (objectify.ObjectifiedElement, objectify.StringElement, objectify.IntElement,
+                    objectify.FloatElement, objectify.BoolElement, objectify.NoneElement):
+            for use in (
+                    lambda el: el.child,
+                    lambda el: setattr(el, 'child', 1),
+                    lambda el: delattr(el, 'child'),
+                    lambda el: el.addattr('child', 1),
+                    lambda el: el.getchildren(),
+                    lambda el: el.countchildren(),
+                    lambda el: el.descendantpaths(),
+                    lambda el: len(el),
+                    lambda el: el[0],
+                    lambda el: el.__setitem__(0, 1),
+                    objectify.dump,
+                    path,
+                    path.hasattr,
+                    lambda el: path.setattr(el, 1),
+                    lambda el: path.addattr(el, 1)):
+                self.assertRaises(AssertionError, use, new(cls))
+
+        for cls, use in [
+                (objectify.StringElement, lambda el: el.text),
+                (objectify.StringElement, str),
+                (objectify.StringElement, hash),
+                (objectify.StringElement, lambda el: el.strlen()),
+                (objectify.StringElement, lambda el: el._setText('text')),
+                (objectify.IntElement, lambda el: el.pyval),
+                (objectify.IntElement, lambda el: el + 1),
+                (objectify.IntElement, lambda el: el == 1),
+                (objectify.FloatElement, float),
+                (objectify.BoolElement, bool)]:
+            self.assertRaises(AssertionError, use, new(cls))
 
     def test_element_nsmap_default(self):
         elt = objectify.Element("test")

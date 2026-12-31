@@ -138,6 +138,21 @@ class ETreeOnlyTestCase(HelperTestCase):
         el = Element('name')
         self.assertRaises(ValueError, setattr, el, 'tag', ' name ')
 
+    @unittest.skipIf(not __debug__, "lxml checks element proxies with assertions")
+    def test_uninitialised_element(self):
+        # Element proxies that were never initialised (created with __new__()) raise instead of
+        # crashing.
+        SubElement = self.etree.SubElement
+
+        class MyElement(self.etree.ElementBase):
+            pass
+
+        for cls in (self.etree._Element, MyElement):
+            el = cls.__new__(cls)
+            self.assertRaises(AssertionError, SubElement, el, 'child')
+            self.assertRaises(AssertionError, el.makeelement, 'other')
+            self.assertRaises(AssertionError, getattr, el, 'prefix')
+
     def test_subelement_name_empty(self):
         Element = self.etree.Element
         SubElement = self.etree.SubElement
