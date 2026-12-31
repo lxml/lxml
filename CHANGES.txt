@@ -192,6 +192,15 @@ Bugs fixed
 * GH#622: ``lxml.html.make_links_absolute()`` could ignore the ``resolve_base_href`` and ``handle_failures`` options.
   Patch by Tugay Abdullazade.
 
+* LP#1424232: Elements without namespace that were added or moved below a default namespace
+  declaration, or that lost their namespace to a new tag, were serialised into that namespace.
+  They now undeclare it (``xmlns=""``), and ``cleanup_namespaces()`` keeps these declarations.
+  A new tag without namespace also removes the element's own default namespace declaration,
+  or gives it a prefix if the subtree uses it.  Code that relied on unqualified tag names
+  (e.g. ``SubElement(root, "item")``) picking up the default namespace in the output needs
+  to use qualified names (``"{uri}item"``).
+  Patch by Pierre-Yves Le Borgne.
+
 * GH#623: ``lxml.html.fragment_fromstring()`` lost the ``base_url`` when creating a new parent tag.
   Patch by Tugay Abdullazade.
 

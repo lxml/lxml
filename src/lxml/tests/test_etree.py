@@ -3850,6 +3850,112 @@ class ETreeOnlyTestCase(HelperTestCase):
         self.etree.SubElement(root, '{nsb}newchild').text = 'newtext'
         self.etree.cleanup_namespaces(root, top_nsmap={'a': "nsb", 'b': "nsa"})
 
+    def _assertRoundTrip(self, root):
+        # The serialised tree parses back into elements with the same namespaces.
+        reparsed = self.etree.fromstring(self.etree.tostring(root))
+        self.assertEqual([el.tag for el in root.iter()], [el.tag for el in reparsed.iter()])
+
+    def test_namespaces_undeclare_default_on_insert(self):
+        # LP#1424232: an element without namespace below a default namespace declaration
+        # undeclares it (xmlns=""), so that it stays out of the namespace in the output.
+        etree = self.etree
+        root = etree.fromstring('<a xmlns="urn:a"/>')
+        child = etree.fromstring('<b/>')
+        root.append(child)
+        self.assertEqual(b'<a xmlns="urn:a"><b xmlns=""/></a>', etree.tostring(root))
+        self.assertEqual(b'<b xmlns=""/>', etree.tostring(child))
+        self._assertRoundTrip(root)
+
+        etree.SubElement(root, 'c')
+        root.insert(0, etree.Element('d'))
+        root[0].addnext(etree.Element('e'))
+        root.replace(root[-1], etree.Element('f'))
+        root.extend([etree.Element('g')])
+        root[-1:] = [etree.Element('h')]
+        self.assertEqual(
+            b'<a xmlns="urn:a"><d xmlns=""/><e xmlns=""/><b xmlns=""/><f xmlns=""/><h xmlns=""/></a>',
+            etree.tostring(root))
+        self._assertRoundTrip(root)
+
+    def test_namespaces_undeclare_default_in_moved_subtree(self):
+        # LP#1424232
+        etree = self.etree
+        root = etree.fromstring('<a xmlns="urn:a"/>')
+        root.append(etree.fromstring('<p:x xmlns:p="urn:p"><y><z/></y><q:w xmlns:q="urn:q"/></p:x>'))
+        self.assertEqual(
+            b'<a xmlns="urn:a"><p:x xmlns:p="urn:p"><y xmlns=""><z/></y><q:w xmlns:q="urn:q"/></p:x></a>',
+            etree.tostring(root))
+        self._assertRoundTrip(root)
+
+        # moving within the document, out of an element that undeclares the default namespace
+        root = etree.fromstring('<a xmlns="urn:a"><n xmlns=""><b><c/></b></n></a>')
+        root.append(root[0][0])
+        self.assertEqual(
+            b'<a xmlns="urn:a"><n xmlns=""/><b xmlns=""><c/></b></a>', etree.tostring(root))
+        self._assertRoundTrip(root)
+
+    def test_namespaces_undeclare_default_only_where_needed(self):
+        etree = self.etree
+        # no default namespace
+        root = etree.fromstring('<p:a xmlns:p="urn:p"/>')
+        etree.SubElement(root, 'b')
+        root.append(etree.fromstring('<c/>'))
+        self.assertEqual(b'<p:a xmlns:p="urn:p"><b/><c/></p:a>', etree.tostring(root))
+        # elements in the default namespace, and below an undeclaration
+        root = etree.fromstring('<a xmlns="urn:a"><n xmlns=""/></a>')
+        etree.SubElement(root, '{urn:a}b')
+        etree.SubElement(root[0], 'c')
+        root[0].append(etree.fromstring('<d/>'))
+        self.assertEqual(
+            b'<a xmlns="urn:a"><n xmlns=""><c/><d/></n><b/></a>', etree.tostring(root))
+        # an element that declares a default namespace itself keeps it
+        root = etree.fromstring('<a xmlns="urn:a"/>')
+        etree.SubElement(root, 'b', nsmap={None: 'urn:b'})
+        self.assertEqual(b'<a xmlns="urn:a"><b xmlns="urn:b"/></a>', etree.tostring(root))
+
+    def test_namespaces_undeclare_default_on_tag_change(self):
+        # LP#1424232
+        etree = self.etree
+        root = etree.fromstring('<a xmlns="urn:a"><b/></a>')
+        root[0].tag = 'b'
+        self.assertEqual(b'<a xmlns="urn:a"><b xmlns=""/></a>', etree.tostring(root))
+        self._assertRoundTrip(root)
+
+        # an own default namespace declaration that nothing else uses is removed
+        root = etree.fromstring('<div xmlns="urn:x"/>')
+        root.tag = 'div'
+        self.assertEqual(b'<div/>', etree.tostring(root))
+        self.assertEqual({}, root.nsmap)
+
+        # one that the descendants use gets a prefix
+        root = etree.fromstring('<a xmlns="urn:a"><div xmlns="urn:x" xmlns:ns0="urn:y"><p/><ns0:q/></div></a>')
+        root[0].tag = 'div'
+        self.assertEqual(
+            b'<a xmlns="urn:a"><div xmlns:ns1="urn:x" xmlns:ns0="urn:y" xmlns=""><ns1:p/><ns0:q/></div></a>',
+            etree.tostring(root))
+        self._assertRoundTrip(root)
+
+        # the new prefix is not declared below either
+        root = etree.fromstring('<div xmlns="urn:x"><p xmlns:ns0="urn:y"><ns0:q/><r/></p></div>')
+        root.tag = 'div'
+        self.assertEqual(
+            b'<div xmlns:ns1="urn:x"><ns1:p xmlns:ns0="urn:y"><ns0:q/><ns1:r/></ns1:p></div>',
+            etree.tostring(root))
+        self._assertRoundTrip(root)
+
+        # an element without namespace keeps its own declaration
+        root = etree.Element('div', nsmap={None: 'urn:x'})
+        root.tag = 'span'
+        self.assertEqual(b'<span xmlns="urn:x"/>', etree.tostring(root))
+
+    def test_namespace_cleanup_keeps_default_undeclaration(self):
+        # LP#1424232
+        etree = self.etree
+        root = etree.fromstring('<a xmlns="urn:a"><b xmlns=""><c xmlns=""/></b></a>')
+        etree.cleanup_namespaces(root)
+        self.assertEqual(b'<a xmlns="urn:a"><b xmlns=""><c/></b></a>', etree.tostring(root))
+        self._assertRoundTrip(root)
+
     def test_element_nsmap(self):
         etree = self.etree
 
