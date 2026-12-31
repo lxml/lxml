@@ -456,6 +456,9 @@ cdef extern from "libxml/HTMLtree.h" nogil:
                                        char* encoding, int format)
     cdef xmlDoc* htmlNewDoc(const_xmlChar* uri, const_xmlChar* externalID)
 
+cdef extern from "libxml/entities.h" nogil:
+    cdef xmlEntity* xmlGetDocEntity(const xmlDoc* doc, const_xmlChar* name)
+
 cdef extern from "libxml/valid.h" nogil:
     cdef xmlAttr* xmlGetID(xmlDoc* doc, const_xmlChar* ID)
     cdef void xmlDumpNotationTable(xmlBuffer* buffer,

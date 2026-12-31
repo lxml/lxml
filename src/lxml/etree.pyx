@@ -821,6 +821,8 @@ cdef class DocInfo:
             if c_dtd is NULL:
                 return
             tree.xmlUnlinkNode(c_dtd)
+            # The entity references refer to the entity declarations of the subset.
+            _resolveEntityReferences(tree.xmlDocGetRootElement(c_doc), c_doc)
             tree.xmlFreeNode(c_dtd)
 
     property public_id:
