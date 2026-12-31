@@ -2,7 +2,7 @@
 lxml changelog
 ==============
 
-7.0.0b2 (2026-??-??)
+7.0.0b2 (2027-??-??)
 ====================
 
 Features added
@@ -12,7 +12,14 @@ Features added
 
 * GH#541, GH#556: The API now validates the target name of processing instructions, the name of entities
   and the tag name passed into ``xmlfile.element()``.
-  Patches by Nayana-Naik73.
+  Patches by Nayana Naik.
+
+* GH#655: Assigning to ``docinfo.system_url`` rejects a system identifier containing ``>`` now,
+  as ``docinfo.public_id`` already did for a public identifier.  An HTML parser ends the DOCTYPE
+  declaration at that character, also inside the quoted identifier, so the rest of it became
+  markup in HTML output.  A parsed identifier containing ``>`` is left out of the declaration
+  when serialising as HTML.
+  Patch by Nayana Naik.
 
 * GH#553: Deallocating temporarily used element proxy objects is faster in many tree traversal scenarios.
   Patches by Pierre-Louis Peeters.
@@ -45,6 +52,11 @@ Features added
 
 * formfill is slightly faster.
 
+* GH#717: lxml.html's ``iterlinks()``, and therefore ``rewrite_links()``, ``make_links_absolute()`` and
+  ``resolve_base_href()``, now find CSS ``@import`` URLs that are single-quoted, written with
+  no space or more than one space after the at-keyword, or spelled with an upper case at-keyword.
+  Patch by Anaya Williams.
+
 * LP#2175797: In free-threaded Python, modifying a document while other threads read it
   is much faster.  Each hand-off of the document lock between readers and writers waited
   for the whole spinning phase of CPython's mutex (CPython issue gh-162421).
@@ -64,7 +76,8 @@ Bugs fixed
 
 * LP#583249: XSLT with ``xsl:strip-space`` could crash when it transformed an element other
   than the root element.  libxslt removes the stripped whitespace from the input tree, and the
-  element kept references to the removed text nodes.
+  element kept references to the removed text nodes, also for extension functions that used
+  the element during the transformation.
   Patch by Pierre-Yves Le Borgne.
 
 * LP#2175569: Tag and attribute names that an XSLT transformation with parameters created
@@ -77,6 +90,12 @@ Bugs fixed
   Operations that look up or add names in that dictionary now wait while the parser is parsing.
   Patch by Pierre-Yves Le Borgne.
 
+* LP#2175776: ``getparent()``, ``getnext()``, ``getprevious()``, ``itersiblings()``,
+  ``iterancestors()``, ``iterchildren()`` and ``iterdescendants()`` could find nothing
+  while another thread moved the element or replaced the children, especially in
+  free-threaded Python.
+  Patch by Pierre-Yves Le Borgne.
+
 * LP#2164984: Returning non-element types from a parser target in ``XMLDTDID()`` could crash.
 
 * LP#2175575: In free-threaded Python, the ID dictionaries of ``parseid()`` and ``XMLDTDID()``
@@ -85,13 +104,8 @@ Bugs fixed
   concurrent calls of ``XMLID()``, could also crash.
   Patch by Pierre-Yves Le Borgne.
 
-* LP#2175570: ``Element.xpath()`` and ``XPathEvaluator(element)`` deadlocked since lxml 7.0a1
-  when a global extension function (``FunctionNamespace``) modified the tree.
-  Patch by Pierre-Yves Le Borgne.
-
-* LP#2175571: Moving elements to another document could deadlock since lxml 7.0a1
-  when another thread released its last references to elements in the moved subtree.
-  Patch by Pierre-Yves Le Borgne.
+* LP#2175570, LP#2175571, GH#702: Several deadlocks in lxml 7.0 alpha were resolved.
+  Patches by Pierre-Yves Le Borgne.
 
 * LP#2011542: A processing instruction after the root element crashed ``lxml.sax.ElementTreeContentHandler``
   with ``IndexError``.  It is now kept as following sibling.
@@ -108,33 +122,50 @@ Bugs fixed
   had already resolved them.  Text and attribute values that contained an escaped reference
   lost one level of escaping, and inside ``<style>`` and ``<script>``, where references are not
   references, the decoded text was serialised unescaped and could inject markup.
-  Patches by Nayana-Naik73.
+  Patches by Nayana Naik.
 
 * Parsing from a file path in the soupparser did not close the file it opened.
+
+* ``copy.deepcopy()`` of an ``ElementTree`` lost the DOCTYPE after an XSLT transformation of the
+  tree, which unlinks the internal DTD subset from the children of the document, and it reversed
+  the order of the comments and processing instructions after the root element.
+  Patch by Pierre-Yves Le Borgne.
 
 * LP#2175761: Resolvers that returned a string with a ``base_url`` leaked a copy of the URL with
   libxml2 2.14 and later.
   Patch by Pierre-Yves Le Borgne.
 
-* LP#2175767: Python code that ran while an element was temporarily the root of a document,
-  e.g. an XPath extension function used with ``ElementTree(element).xpath()``, got a temporary
-  copy of the element from ``getparent()``, ``iterancestors()`` or ``find('..')`` of its
-  children, which crashed when used after the operation.  It now gets the original element.
+* LP#1234114: ``XMLSchema()`` and ``RelaxNG()`` loaded imported, included and referenced schemas
+  over the network although the parser of the schema document forbade network access
+  (``no_network=True``, the default), with libxml2 versions that support HTTP (before 2.15).
+  ``RelaxNG()`` also did not use the resolvers of that parser for them, and the exception of
+  a failed resolver came up in the next parse with that parser instead of in ``XMLSchema()``.
+  For a schema file name, the default parser decides now, as for file objects.
   Patch by Pierre-Yves Le Borgne.
 
 * LP#2175572: ``DTD.validate()`` modified the validated document (its ID tables) while holding
   only its read lock, which could crash concurrent readers or validations.
   Patch by Pierre-Yves Le Borgne.
 
+* ``copy.deepcopy()`` of an ``ElementTree`` copied the comments, processing instructions and
+  DOCTYPE around the root element without the lock of the document.  The copy could mix states
+  of the tree or crash while other threads changed them.
+  Patch by Pierre-Yves Le Borgne.
+
 * GH#541: Tag and attribute names passed into ``xmlfile.element()`` and ``htmlfile.element()``
   were not validated and could inject arbitrary markup into the output.
-  Patches by Nayana-Naik73.
+  Patches by Nayana Naik.
 
 * LP#2165904: Content of PIs and comments set through their ``.text`` property was not validated.
 
 * GH#601: XSLT transformations with ``regexp=False`` could run with only a read lock on their input
   document, although libxslt modifies it, e.g. for ``xsl:strip-space``.  Concurrent readers
   in other threads could see inconsistent trees or crash.
+  Patch by Pierre-Yves Le Borgne.
+
+* XPath expressions without extension functions that used ``re:match()`` of the EXSLT regular
+  expressions deadlocked since lxml 7.0a1 when the document came from the default parser of the
+  thread, e.g. from ``fromstring()``.
   Patch by Pierre-Yves Le Borgne.
 
 * LP#2175573: Reading the ``message`` or ``filename`` of a shared error log entry from several
@@ -144,6 +175,11 @@ Bugs fixed
   Patch by Pierre-Yves Le Borgne.
 
 * A few out-of-memory cases now raise ``MemoryError`` with libxml2 2.13+.
+
+* LP#1570388: With libxml2 2.13 and later, ``ElementTree.write()``, ``xmlfile()`` and the
+  ``write_output()`` method of XSLT results did not report errors when writing out the data
+  that was still buffered at the end, e.g. when the disk was full.
+  Patch by Pierre-Yves Le Borgne.
 
 * GH#545: ``lxml.html.fill_form()`` now selects the matching ``<option>`` of a single-valued ``<select>``
   instead of setting a ``value`` attribute on the ``<select>`` element.
@@ -174,6 +210,9 @@ Bugs fixed
 * GH#652: Some C compiler warnings about undefined behaviour were resolved.
   Patch by Mike Kruskal.
 
+* GH#691: A C compiler warning about ``Py_UNICODE`` usage in Python 3.13+ was resolved.
+  Patch by Pierre-Yves Le Borgne.
+
 * GH#554, GH#610, GH#612, GH#625, LP#1710409: Some test portability issues were resolved.
   Patches by Pierre-Louis Peeters and Pierre-Yves Le Borgne.
 
@@ -182,6 +221,9 @@ Bugs fixed
 Other changes
 -------------
 
+* GH#718: ``XSLT()`` no longer lets stylesheets write files by default.  Pass ``access_control=None`` to allow it.
+  Patch by Ievgen Bondarenko.
+
 * GH#563: ``lxml.html.tostring()`` no longer removes ``<meta http-equiv="Content-Type">``
   tags from its output, and the ``include_meta_content_type`` option is deprecated and
   ignored.  The removal ran a regular expression over the serialised result, which also
@@ -189,7 +231,7 @@ Other changes
   writes it unescaped, and then deleted everything up to the next ``>``.  It also never
   touched the HTML5 ``<meta charset="...">`` equivalent.  Encoding declarations should be
   set or removed in the tree before serialising instead.
-  Patch by Nayana-Naik73.
+  Patch by Nayana Naik.
 
 * GH#539: The build on Windows now uses vcpkg.
   Patch by Kagami Sascha Rosylight.
@@ -386,7 +428,7 @@ Bugs fixed
   Issue found by Claude and Ada Logics.
 
 * GH#550: The output of ``htmldiff()`` could contain unescaped links, allowing for content injection.
-  Patch by Nayana-Naik73.
+  Patch by Nayana Naik.
 
 * LP#2011542: A processing instruction after the root element crashed ``lxml.sax.ElementTreeContentHandler``
   with ``IndexError``.  It is now kept as following sibling.

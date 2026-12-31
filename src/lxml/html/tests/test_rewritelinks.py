@@ -20,6 +20,31 @@ class TestRewriteLinks(unittest.TestCase):
                    .replace('"sheet', '"http://example.com/base/sheet') % (n, n)
                 for n in range(count)))
 
+    def test_rewrite_links_css_import_spellings(self):
+        # CSS matches the at-keyword case insensitively, accepts both quote
+        # characters and any amount of space before the string.
+        css = ('@import "a.css";\n'
+               "@import 'b.css';\n"
+               '@import  "c.css";\n'
+               '@IMPORT "d.css";\n'
+               '@import"e.css";\n'
+               '@import url(f.css);\n'
+               '@import url("g.css");\n')
+        doc = html.fromstring('<html><head><style>%s</style></head></html>' % css)
+        self.assertEqual(
+            sorted(link for _, _, link, _ in doc.iterlinks()),
+            ['a.css', 'b.css', 'c.css', 'd.css', 'e.css', 'f.css', 'g.css'])
+        doc.make_links_absolute('http://example.com/base/')
+        self.assertEqual(
+            doc.find('.//style').text,
+            '@import "http://example.com/base/a.css";\n'
+            "@import 'http://example.com/base/b.css';\n"
+            '@import  "http://example.com/base/c.css";\n'
+            '@IMPORT "http://example.com/base/d.css";\n'
+            '@import"http://example.com/base/e.css";\n'
+            '@import url(http://example.com/base/f.css);\n'
+            '@import url("http://example.com/base/g.css");\n')
+
     def test_rewrite_links_style_text_unchanged_and_changed(self):
         doc = html.fromstring(
             '<html><head><style>a{b:url(keep)} c{d:url(x)} e{f:url(keep)} g{h:url(y)}'
