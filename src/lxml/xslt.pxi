@@ -526,6 +526,8 @@ cdef class XSLT:
         cdef xmlDoc* c_doc
         cdef tree.xmlDict* c_dict
         cdef const_char** params = NULL
+        cdef _DeferredFrees deferred_frees
+        cdef bint defers_frees = False
 
         assert self._c_style is not NULL, "XSLT stylesheet not initialised"
         input_doc = _documentOrRaise(_input)
@@ -590,6 +592,9 @@ cdef class XSLT:
                 raise
 
             context.register_context(transform_ctxt, input_doc)
+            if context.has_user_extensions or context._extension_elements is not EMPTY_DICT:
+                # Extensions may free nodes that libxslt still uses.
+                defers_frees = _beginDeferredFrees(&deferred_frees, input_doc)
 
             resolver_context = self._xslt_resolver_context._copy()
             transform_ctxt._private = <python.PyObject*>resolver_context
@@ -615,6 +620,8 @@ cdef class XSLT:
             if context is not None:
                 context.free_context()
             _destroyFakeDoc(input_doc._c_doc, c_doc)
+            if defers_frees:
+                _endDeferredFrees(&deferred_frees, input_doc)
             input_doc.unlock_write()
 
         try:
@@ -702,7 +709,7 @@ cdef void _stripRootElementSpace(xslt.xsltTransformContext* c_ctxt, xmlDoc* c_do
         c_next = c_child.next
         if c_child.type == tree.XML_TEXT_NODE and xslt.xsltIsBlank(c_child.content):
             tree.xmlUnlinkNode(c_child)
-            tree.xmlFreeNode(c_child)
+            _freeUnlinkedNode(c_child)
         c_child = c_next
 
 

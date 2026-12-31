@@ -1582,6 +1582,30 @@ class ETreeXSLTExtFuncTestCase(HelperTestCase):
         self.assertEqual(['b', 'c'], [child.tag for child in a])
         self.assertEqual(b'<root><a><b/><c/></a></root>', etree.tostring(root))
 
+    def test_extension_removes_input_nodes(self):
+        # LP#1071450: libxslt still uses the elements that the extension function removes
+        # (and lxml would free), in the node list of xsl:for-each.
+        root = etree.XML('<root><a>1</a><a>2</a><a>3</a></root>')
+
+        def remove_next(ctxt, nodes):
+            following = nodes[0].getnext()
+            if following is not None:
+                root.remove(following)
+            return nodes[0].text
+
+        style = etree.XSLT(etree.XML('''\
+<xsl:stylesheet version="1.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:myns="testns"
+    exclude-result-prefixes="myns">
+  <xsl:template match="/">
+    <A><xsl:for-each select="root/a"><xsl:value-of select="myns:remove_next(.)"/></xsl:for-each></A>
+  </xsl:template>
+</xsl:stylesheet>'''), extensions={('testns', 'remove_next'): remove_next})
+
+        self.assertEqual(b'<A>123</A>', etree.tostring(style(root)))
+        self.assertEqual(b'<root><a>1</a><a>3</a></root>', etree.tostring(root))
+
     def test_variable_result_tree_fragment(self):
         tree = self.parse('<a><b>B</b><b/></a>')
         style = self.parse('''\
@@ -1699,6 +1723,30 @@ class ETreeXSLTExtElementTestCase(HelperTestCase):
         result = tree.xslt(style, extensions=extensions)
         self.assertEqual(self._rootstring(result),
                           b'<A><b>X</b></A>')
+
+    def test_extension_element_removes_input_nodes(self):
+        # LP#1071450: libxslt still uses the elements that the extension element removes
+        # (and lxml would free), in the node list of xsl:for-each.
+        root = etree.XML('<root><a>1</a><a>2</a><a>3</a></root>')
+        style = etree.XML('''\
+<xsl:stylesheet version="1.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:myns="testns"
+    extension-element-prefixes="myns"
+    exclude-result-prefixes="myns">
+  <xsl:template match="/">
+    <A><xsl:for-each select="root/a"><myns:clear/><xsl:value-of select="."/></xsl:for-each></A>
+  </xsl:template>
+</xsl:stylesheet>''')
+
+        class ClearRoot(etree.XSLTExtension):
+            def execute(self, context, self_node, input_node, output_parent):
+                # The input node is read-only, so change the tree through the root element.
+                del root[:]
+
+        result = etree.XSLT(style, extensions={('testns', 'clear'): ClearRoot()})(root)
+        self.assertEqual(b'<A>123</A>', etree.tostring(result))
+        self.assertEqual(b'<root/>', etree.tostring(root))
 
     def test_extension_element_doc_context(self):
         tree = self.parse('<a><b>B</b></a>')

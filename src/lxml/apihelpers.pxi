@@ -686,7 +686,7 @@ cdef int _delAttributeFromNsName(xmlNode* c_node, const_xmlChar* c_href, const_x
     if c_attr is NULL:
         # XXX free namespace that is not in use..?
         return -1
-    tree.xmlRemoveProp(c_attr)
+    _removeAttribute(c_attr)
     return 0
 
 cdef list _collectAttributes(xmlNode* c_node, int collecttype):
@@ -796,7 +796,7 @@ cdef void _removeText(xmlNode* c_node) noexcept:
     while c_node is not NULL:
         c_next = _textNodeOrSkip(c_node.next)
         tree.xmlUnlinkNode(c_node)
-        tree.xmlFreeNode(c_node)
+        _freeUnlinkedNode(c_node)
         c_node = c_next
 
 cdef xmlNode* _createTextNode(xmlDoc* doc, value) except NULL:
@@ -884,7 +884,7 @@ cdef int _mergeTextNodes(xmlNode* c_node) noexcept:
         if c_node.type == tree.XML_TEXT_NODE:
             if _isEmptyText(c_node):
                 tree.xmlUnlinkNode(c_node)
-                tree.xmlFreeNode(c_node)
+                _freeUnlinkedNode(c_node)
             return 0
     c_merged = tree.xmlNewDocText(c_node.doc, NULL)
     if c_merged is NULL:
@@ -899,7 +899,7 @@ cdef int _mergeTextNodes(xmlNode* c_node) noexcept:
     else:
         # Replacing does not coalesce or free text nodes, unlike insertion.
         tree.xmlReplaceNode(c_node, c_merged)
-        tree.xmlFreeNode(c_node)
+        _freeUnlinkedNode(c_node)
         _removeText(c_next)
     return 0
 
@@ -1403,12 +1403,36 @@ cdef int _dropTag(_Document doc, xmlNode* c_node) except -1:
 cdef void _moveTail(xmlNode* c_tail, xmlNode* c_target) noexcept:
     """Move a text/CDATA tail after c_target, preserving its node types."""
     cdef xmlNode* c_next
+    cdef xmlNode* c_copy
     c_tail = _textNodeOrSkip(c_tail)
     while c_tail is not NULL:
         # Insertion can coalesce ordinary text nodes and free c_tail.
         c_next = _textNodeOrSkip(c_tail.next)
+        if (_LIBXML_VERSION_INT < 21300 and load_ptr_relaxed(&_deferred_frees) is not NULL
+                and _mergesTextNode(c_target, c_tail)):
+            # An XPath evaluation may still use c_tail (see _deferFree()), let libxml2 merge a copy.
+            c_copy = tree.xmlCopyNode(c_tail, 0)
+            if c_copy is not NULL:
+                tree.xmlUnlinkNode(c_tail)
+                _freeUnlinkedNode(c_tail)
+                c_tail = c_copy
         c_target = tree.xmlAddNextSibling(c_target, c_tail)
         c_tail = c_next
+
+
+cdef bint _mergesTextNode(xmlNode* c_target, xmlNode* c_text) noexcept:
+    """Does xmlAddNextSibling(c_target, c_text) merge c_text into a neighbour and free it
+    (in libxml2 before 2.13)?
+    """
+    cdef xmlNode* c_next
+    if c_text.type != tree.XML_TEXT_NODE:
+        return False
+    if c_target.type == tree.XML_TEXT_NODE:
+        return True
+    c_next = c_target.next
+    if c_next is c_text:
+        c_next = c_text.next
+    return c_next is not NULL and c_next.type == tree.XML_TEXT_NODE and c_next.name is c_target.name
 
 
 cdef int _copyTail(xmlNode* c_tail, xmlNode* c_target) except -1:

@@ -3,9 +3,13 @@ Test cases related to XPath evaluation and the XPath class
 """
 
 
+import gc
+import threading
 import unittest
 
-from .common_imports import etree, HelperTestCase, BytesIO, doctest, make_doctest
+from .common_imports import (
+    etree, HelperTestCase, BytesIO, doctest, make_doctest, fileInTestDir, path2url, read_file
+)
 
 
 class ETreeXPathTestCase(HelperTestCase):
@@ -379,6 +383,197 @@ class ETreeXPathTestCase(HelperTestCase):
                              etree.tostring(root))
         finally:
             del ns['mark']
+
+    # LP#1071450: extension functions that change the tree must not free nodes that the
+    # evaluation still uses, e.g. in the node set of the other operand of a union.
+
+    def test_xpath_extension_frees_element_of_node_set(self):
+        for evaluate in [
+                lambda root, ext: root.xpath('a | b[f(c)]', extensions=ext),
+                lambda root, ext: root.getroottree().xpath('a | b[f(c)]', extensions=ext),
+                lambda root, ext: etree.XPath('a | b[f(c)]', extensions=ext)(root),
+                ]:
+            root = etree.XML('<root><a/><b><c/></b></root>')
+
+            def remove_a(context, nodes):
+                a = root[0]
+                root.remove(a)
+                del a  # the last reference
+                gc.collect()
+                return True
+
+            result = evaluate(root, {(None, 'f'): remove_a})
+            self.assertEqual(['a', 'b'], sorted(el.tag for el in result))
+            a = [el for el in result if el.tag == 'a'][0]
+            self.assertIsNone(a.getparent())
+            root.append(a)
+            self.assertEqual(b'<root><b><c/></b><a/></root>', etree.tostring(root))
+
+    def test_xpath_extension_deletes_element_of_node_set(self):
+        root = etree.XML('<root><a><x/></a><b/></root>')
+
+        def delete_a(context):
+            del root[0]  # without a proxy, which would keep it
+            return True
+
+        result = root.xpath('a/x | b[f()]', extensions={(None, 'f'): delete_a})
+        self.assertEqual(['b', 'x'], sorted(el.tag for el in result))
+        x = [el for el in result if el.tag == 'x'][0]
+        self.assertEqual('a', x.getparent().tag)
+        self.assertIsNone(x.getparent().getparent())
+        self.assertEqual(b'<root><b/></root>', etree.tostring(root))
+
+    def test_xpath_extension_replaces_text_of_node_set(self):
+        root = etree.XML('<root><a>text</a>tail</root>')
+        a = root[0]
+
+        def replace_text(context):
+            a.text = 'new text'
+            return True
+
+        def replace_tail(context):
+            a.tail = 'new tail'
+            return True
+
+        self.assertEqual(['text'], root.xpath(
+            'a/text()[f()]', extensions={(None, 'f'): replace_text}))
+        self.assertEqual(['tail'], root.xpath(
+            'text()[f()]', extensions={(None, 'f'): replace_tail}))
+        self.assertEqual(b'<root><a>new text</a>new tail</root>', etree.tostring(root))
+
+    def test_xpath_extension_deletes_attribute_of_node_set(self):
+        root = etree.XML('<root xmlns:p="urn:p"><a x="1" p:y="2" z="3"/></root>')
+        a = root[0]
+
+        def delete(context):
+            if 'x' in a.attrib:
+                del a.attrib['x']
+                del a.attrib['{urn:p}y']
+                # Also removes the declaration of the namespace of y, which nothing uses now.
+                etree.cleanup_namespaces(root)
+            return True
+
+        result = root.xpath('a/@*[f()]', extensions={(None, 'f'): delete})
+        # Deleted attributes have no document order.
+        self.assertEqual(['1', '2', '3'], sorted(result))
+        self.assertEqual(['x', 'z', '{urn:p}y'], sorted(value.attrname for value in result))
+        self.assertEqual(b'<root><a z="3"/></root>', etree.tostring(root))
+
+    def test_xpath_extension_merges_text_of_node_set(self):
+        # drop_tag() merges the text before the element with its text into a new node.
+        root = etree.XML('<root>A<b>B</b>C</root>')
+        b = root[0]
+        calls = []
+
+        def drop_b(context):
+            if not calls:
+                b.drop_tag()
+            calls.append(1)
+            return True
+
+        self.assertEqual(['A', 'C'], sorted(root.xpath(
+            'text()[f()]', extensions={(None, 'f'): drop_b})))
+        self.assertEqual(b'<root>ABC</root>', etree.tostring(root))
+
+    def test_xpath_extension_moves_tail_of_node_set(self):
+        # libxml2 before 2.13 merges the text nodes of the tail of a moved element, and frees
+        # all but the first one.  An XInclude of text creates such tails.
+        filename = fileInTestDir('test_broken.xml')
+        content = read_file(filename)
+        root = etree.XML(
+            '<root xmlns:xi="http://www.w3.org/2001/XInclude">'
+            '<a/>X<xi:include href="%s" parse="text"/>Y</root>' % path2url(filename))
+        root.getroottree().xinclude()
+        a = root[0]
+
+        def remove_a(context):
+            if a.getparent() is not None:
+                root.remove(a)
+            return True
+
+        result = root.xpath(
+            'a/following-sibling::text()[f()]', extensions={(None, 'f'): remove_a})
+        self.assertEqual(3, len(result))
+        self.assertIn(content, result)
+        self.assertIn('Y', result)
+        self.assertEqual('X' + content + 'Y', a.tail)
+
+    def test_xpath_extension_strips_elements_of_node_set(self):
+        root = etree.XML('<root><a><x/></a><b/></root>')
+
+        def strip(context):
+            etree.strip_elements(root, 'a')
+            return True
+
+        result = root.xpath('a/x[f()]', extensions={(None, 'f'): strip})
+        self.assertEqual(['x'], [el.tag for el in result])
+        self.assertEqual('a', result[0].getparent().tag)
+        self.assertEqual(b'<root><b/></root>', etree.tostring(root))
+
+    def test_xpath_extension_clears_element_of_node_set(self):
+        for path, expected, clear in [
+                ('a/@x', ['1'], lambda a: a.clear()),
+                ('a/text()', ['T'], lambda a: a.clear()),
+                ('a/c', ['c'], lambda a: a.clear()),
+                ('a/@x', ['1'], lambda a: a.attrib.clear()),
+                ('a/@x', ['1'], lambda a: etree.strip_attributes(a, 'x')),
+                ]:
+            root = etree.XML('<root><a x="1">T<c/></a></root>')
+            a = root[0]
+
+            def clear_a(context):
+                clear(a)
+                return True
+
+            result = root.xpath(path + '[f()]', extensions={(None, 'f'): clear_a})
+            self.assertEqual(expected, [getattr(value, 'tag', value) for value in result])
+            self.assertEqual(None, a.get('x'))
+
+    def test_xpath_extension_frees_element_in_nested_evaluation(self):
+        # An evaluation in an extension function frees nothing that the outer one still uses.
+        root = etree.XML('<root><a/><b/></root>')
+
+        def delete_a(context):
+            del root[0]
+            return True
+
+        def find_b(context):
+            return root.xpath('b[g()]', extensions={(None, 'g'): delete_a})
+
+        result = root.xpath('a | f()', extensions={(None, 'f'): find_b})
+        self.assertEqual(['a', 'b'], sorted(el.tag for el in result))
+
+    def test_xpath_extension_frees_element_in_other_thread(self):
+        # Another thread drops the last reference to an element that the evaluation removed.
+        root = etree.XML('<root><a/><b/></root>')
+        held = [root[0]]
+
+        def drop():
+            del held[:]
+            gc.collect()
+
+        def delete_a(context):
+            del root[0]
+            thread = threading.Thread(target=drop)
+            thread.start()
+            thread.join()
+            return True
+
+        result = root.xpath('a | b[f()]', extensions={(None, 'f'): delete_a})
+        self.assertEqual(['a', 'b'], sorted(el.tag for el in result))
+
+    def test_xpath_extension_frees_removed_nodes_after_evaluation(self):
+        root = etree.XML('<root><a xml:id="x"/><b/></root>')
+        tree = root.getroottree()
+        b = root[1]
+
+        def delete_a(context):
+            del root[0]
+            return True
+
+        self.assertEqual([b], root.xpath('b[f()]', extensions={(None, 'f'): delete_a}))
+        # Freeing the removed element removed its ID from the document.
+        self.assertEqual([], tree.xpath("id('x')"))
 
     def test_xpath_context_node(self):
         tree = self.parse('<root><a/><b><c/></b></root>')

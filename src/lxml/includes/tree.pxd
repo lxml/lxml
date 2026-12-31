@@ -331,6 +331,7 @@ cdef extern from "libxml/tree.h" nogil:
         void* _private
         xmlDtd* intSubset
         xmlDtd* extSubset
+        xmlNs* oldNs
         int properties
 
     ctypedef struct xmlAttr:
