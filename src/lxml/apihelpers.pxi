@@ -1430,6 +1430,7 @@ cdef int _copyTail(xmlNode* c_tail, xmlNode* c_target) except -1:
 
 cdef int _copyNonElementSiblings(xmlNode* c_node, xmlNode* c_target) except -1:
     cdef xmlNode* c_copy
+    cdef xmlNode* c_last
     cdef xmlNode* c_sibling = c_node
     while c_sibling.prev != NULL and \
             (c_sibling.prev.type == tree.XML_PI_NODE or
@@ -1449,6 +1450,7 @@ cdef int _copyNonElementSiblings(xmlNode* c_node, xmlNode* c_target) except -1:
                 raise MemoryError()
         tree.xmlAddPrevSibling(c_target, c_copy)
         c_sibling = c_sibling.next
+    c_last = c_target
     while c_sibling.next != NULL and \
             (c_sibling.next.type == tree.XML_PI_NODE or
              c_sibling.next.type == tree.XML_COMMENT_NODE):
@@ -1456,7 +1458,15 @@ cdef int _copyNonElementSiblings(xmlNode* c_node, xmlNode* c_target) except -1:
         c_copy = tree.xmlDocCopyNode(c_sibling, c_target.doc, 1)
         if c_copy is NULL:
             raise MemoryError()
-        tree.xmlAddNextSibling(c_target, c_copy)
+        tree.xmlAddNextSibling(c_last, c_copy)
+        c_last = c_copy
+    if c_node.doc.intSubset is not NULL and c_target.doc.intSubset is NULL:
+        # The internal DTD subset is not among the siblings, e.g. after an XSLT transformation,
+        # which unlinks it from the children of its input document (it stays the internal
+        # subset).  Copy it in front of them, where the serialiser writes it.
+        c_copy = <xmlNode*>_copyDtd(c_node.doc.intSubset)
+        c_target.doc.intSubset = <tree.xmlDtd*>c_copy
+        tree.xmlAddPrevSibling(c_target.doc.children, c_copy)
 
 cdef int _deleteSlice(_Document doc, xmlNode* c_node,
                       Py_ssize_t count, Py_ssize_t step) except -1:
