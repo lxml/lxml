@@ -274,9 +274,11 @@ the links in a document.
 
     This finds any link in an ``action``, ``archive``, ``background``,
     ``cite``, ``classid``, ``codebase``, ``data``, ``href``,
-    ``longdesc``, ``profile``, ``src``, ``usemap``, ``dynsrc``, or
-    ``lowsrc`` attribute.  It also searches ``style`` attributes for
-    ``url(link)``, and ``<style>`` tags for ``@import`` and ``url()``.
+    ``longdesc``, ``poster``, ``profile``, ``src``, ``usemap``,
+    ``dynsrc``, or ``lowsrc`` attribute, and in the candidate URLs of
+    ``srcset`` and ``imagesrcset`` attributes.  It also searches
+    ``style`` attributes for ``url(link)``, and ``<style>`` tags for
+    ``@import`` and ``url()``.
 
     This function does *not* pay attention to ``<base href>``.
 

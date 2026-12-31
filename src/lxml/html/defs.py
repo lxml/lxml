@@ -19,7 +19,7 @@ deprecated_tags = frozenset([
 # archive actually takes a space-separated list of URIs
 link_attrs = frozenset([
     'action', 'archive', 'background', 'cite', 'classid',
-    'codebase', 'data', 'href', 'longdesc', 'profile', 'src',
+    'codebase', 'data', 'href', 'longdesc', 'poster', 'profile', 'src',
     'usemap',
     # Not standard:
     'dynsrc', 'lowsrc',

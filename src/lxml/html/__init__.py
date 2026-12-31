@@ -98,6 +98,37 @@ def _unquote_match(s, pos):
         return s,pos
 
 
+def _iter_srcset_urls(value):
+    """Yield (url, pos) for each candidate in a srcset attribute value.
+
+    Follows the splitting rules of the HTML standard: candidates are
+    separated by commas, but a URL is a run of non-space characters, so
+    commas inside a URL (as in data: URLs) do not split it.  A URL that
+    ends in a comma has no descriptors; otherwise descriptors run up to
+    the next comma.
+    """
+    pos = 0
+    end = len(value)
+    while pos < end:
+        while pos < end and value[pos] in ' \t\n\f\r,':
+            pos += 1
+        if pos >= end:
+            break
+        start = pos
+        while pos < end and value[pos] not in ' \t\n\f\r':
+            pos += 1
+        url = value[start:pos]
+        if url.endswith(','):
+            url = url.rstrip(',')
+            if url:
+                yield url, start
+            continue
+        # Skip descriptors up to the next comma.
+        while pos < end and value[pos] != ',':
+            pos += 1
+        yield url, start
+
+
 def _transform_result(typ, result):
     """Convert the result back into the input type.
     """
@@ -489,6 +520,11 @@ class HtmlMixin:
                 for attr_name in attribs:
                     if attr_name in link_attrs:
                         yield (el, attr_name, attribs[attr_name], 0)
+            for attr_name in ('srcset', 'imagesrcset'):
+                if attr_name in attribs:
+                    # Reversed, like other multi-link values.
+                    for url, pos in reversed(list(_iter_srcset_urls(attribs[attr_name]))):
+                        yield (el, attr_name, url, pos)
             if tag == 'meta':
                 http_equiv = attribs.get('http-equiv', '').lower()
                 if http_equiv == 'refresh':
@@ -560,8 +596,8 @@ class HtmlMixin:
             self.resolve_base_href()
 
         for (el, attr_name), links in groupby(self.iterlinks(), key=itemgetter(0, 1)):
-            if attr_name is None or attr_name == 'style':
-                # <style> text and "style" attribute: the links of one value
+            if attr_name is None or attr_name in ('style', 'srcset', 'imagesrcset'):
+                # <style> text and multi-link attributes: the links of one value
                 # are reported last to first.  Rebuild the value once,
                 # instead of once per link.
                 value = el.text if attr_name is None else el.get(attr_name)

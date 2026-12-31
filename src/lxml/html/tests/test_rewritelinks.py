@@ -119,6 +119,59 @@ class TestRewriteLinks(unittest.TestCase):
                 self.assertEqual(doc.find('.//a').get('href'), expected)
                 self.assertIsNone(doc.find('.//base'))
 
+    def test_iterlinks_srcset_imagesrcset_poster(self):
+        doc = html.fromstring(
+            '<html><head>'
+            '<link rel="preload" as="image" imagesrcset="p1.jpg 1x, p2.jpg 2x">'
+            '</head><body>'
+            '<img src="main.jpg" srcset="small.jpg 480w, large.jpg 800w">'
+            '<picture><source srcset="wide.webp"><img src="fallback.jpg"></picture>'
+            '<video poster="poster.jpg" src="movie.mp4"></video>'
+            '</body></html>')
+        self.assertEqual(
+            sorted(link for _, _, link, _ in doc.iterlinks()),
+            ['fallback.jpg', 'large.jpg', 'main.jpg', 'movie.mp4',
+             'p1.jpg', 'p2.jpg', 'poster.jpg', 'small.jpg', 'wide.webp'])
+        # Candidates of one attribute are reported last to first,
+        # with the position of each URL in the attribute value.
+        img = doc.find('.//img')
+        self.assertEqual(
+            [(link, pos) for el, attr, link, pos in doc.iterlinks()
+             if el is img and attr == 'srcset'],
+            [('large.jpg', 16), ('small.jpg', 0)])
+
+    def test_make_links_absolute_srcset_and_poster(self):
+        doc = html.fromstring(
+            '<html><head>'
+            '<link rel="preload" as="image" imagesrcset="p1.jpg 1x,p2.jpg 2x">'
+            '</head><body>'
+            '<img srcset="small.jpg 480w, data:image/png;base64,iVBORw0KGgo= 800w,'
+            ' large.jpg 1200w">'
+            '<video poster="poster.jpg"></video>'
+            '</body></html>')
+        doc.make_links_absolute('https://example.com/dir/page.html')
+        self.assertEqual(
+            doc.find('.//link').get('imagesrcset'),
+            'https://example.com/dir/p1.jpg 1x,'
+            'https://example.com/dir/p2.jpg 2x')
+        self.assertEqual(
+            doc.find('.//img').get('srcset'),
+            'https://example.com/dir/small.jpg 480w, '
+            'data:image/png;base64,iVBORw0KGgo= 800w, '
+            'https://example.com/dir/large.jpg 1200w')
+        self.assertEqual(
+            doc.find('.//video').get('poster'),
+            'https://example.com/dir/poster.jpg')
+
+    def test_rewrite_links_srcset_none_removes_attribute(self):
+        doc = html.fromstring(
+            '<img src="main.jpg" srcset="small.jpg 480w, large.jpg 800w">')
+        doc.rewrite_links(
+            lambda link: None if link == 'small.jpg' else link + '?v=2',
+            resolve_base_href=False)
+        self.assertNotIn('srcset', doc.attrib)
+        self.assertEqual(doc.get('src'), 'main.jpg?v=2')
+
 
 class IterlinksComplexityTest(unittest.TestCase):
     # These inputs took minutes to process with the previous, quadratic regular expressions.
