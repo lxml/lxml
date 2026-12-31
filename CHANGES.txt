@@ -107,6 +107,10 @@ Bugs fixed
 * LP#2175570, LP#2175571, GH#702: Several deadlocks in lxml 7.0 alpha were resolved.
   Patches by Pierre-Yves Le Borgne.
 
+* A ``TreeBuilder`` as parser target failed on documents that declare a default namespace,
+  with the misleading error "missing toplevel element".
+  Patch by Pierre-Yves Le Borgne.
+
 * LP#2011542: A processing instruction after the root element crashed ``lxml.sax.ElementTreeContentHandler``
   with ``IndexError``.  It is now kept as following sibling.
   Patch by cherith.

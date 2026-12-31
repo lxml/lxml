@@ -4048,6 +4048,14 @@ class _ETreeTestCaseBase(helper_base):
         self.assertEqual("CHILDTEXT", root[0].text)
         self.assertEqual("CHILDTAIL", root[0].tail)
 
+    def test_treebuilder_target_namespaces(self):
+        parser = self.XMLParser(target=self.etree.TreeBuilder())
+        parser.feed('<root xmlns="urn:d" xmlns:p="urn:p"><p:child/><child/></root>')
+        root = parser.close()
+
+        self.assertEqual("{urn:d}root", root.tag)
+        self.assertEqual(["{urn:p}child", "{urn:d}child"], [el.tag for el in root])
+
     @et_needs_pyversion(3, 8, 0, 'alpha', 4)
     def test_treebuilder_comment(self):
         ET = self.etree
