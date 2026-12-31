@@ -7,6 +7,12 @@ LXMLVERSION:=$(shell $(PYTHON) -c 'import re; print(re.findall(r"__version__\s*=
 
 PYTHON_WITH_CYTHON?=$(shell $(PYTHON)  -c 'import Cython.Build.Dependencies' >/dev/null 2>/dev/null && echo " --with-cython" || true)
 CYTHON_WITH_COVERAGE?=$(shell $(PYTHON) -c 'import Cython.Coverage; import sys; assert not hasattr(sys, "pypy_version_info")' >/dev/null 2>/dev/null && echo " --coverage" || true)
+# The coverage job of the CI sets COVERAGE=true: fail instead of testing without coverage.
+ifeq ($(COVERAGE),true)
+ifeq ($(strip $(CYTHON_WITH_COVERAGE)),)
+$(error COVERAGE=true, but $(PYTHON) cannot measure coverage: $(shell $(PYTHON) -c 'import Cython.Coverage; import sys; assert not hasattr(sys, "pypy_version_info"), "not in PyPy"' 2>&1 | tail -n 1))
+endif
+endif
 
 BUILD_COMMAND=setup.py $(SETUPFLAGS) build_ext $(PYTHON_WITH_CYTHON) --warnings $(subst --,--with-,$(CYTHON_WITH_COVERAGE)) -j3
 
