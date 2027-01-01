@@ -121,6 +121,15 @@ b'<input type="radio" name="radios" value="value1" id="value1" checked>'
 b'<input type="radio" name="radios" value="value1" id="value1">'
 >>> radios.value_options
 ['value1', 'value2', 'value3']
+>>> upper = fromstring(
+...     '<form><input type="RADIO" name="r" value="a" checked>'
+...     '<input type="RADIO" name="r" value="b">'
+...     '<input type="CheckBox" name="c" value="x" checked>'
+...     '<input type="CheckBox" name="c" value="y"></form>')
+>>> upper.forms[0].inputs['r'].value_options
+['a', 'b']
+>>> upper.forms[0].inputs['c'].value_options
+['x', 'y']
 >>> select = f.inputs['select1']
 >>> print(select.value)
 No value
