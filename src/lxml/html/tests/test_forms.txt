@@ -237,3 +237,23 @@ some <b>text<br>content</b> with tags
 abc<br>def
 >>> len(ta)
 0
+
+A label whose ``for`` attribute points at a missing id returns None
+from ``for_element``, as documented, instead of raising ``KeyError``.
+Deleting ``for_element`` removes the ``for`` attribute and leaves the
+label's own ``id`` alone:
+
+>>> tree = lxml.html.fromstring(
+...     '<html><body>'
+...     '<label id="lbl" for="missing">Name</label>'
+...     '<input id="present" name="present"/>'
+...     '</body></html>')
+>>> label = tree.xpath('//label')[0]
+>>> print(label.for_element)
+None
+>>> label.for_element = tree.get_element_by_id('present')
+>>> print(label.get('for'))
+present
+>>> del label.for_element
+>>> print(sorted(label.attrib.items()))
+[('id', 'lbl')]

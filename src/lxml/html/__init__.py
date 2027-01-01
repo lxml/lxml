@@ -1705,7 +1705,7 @@ class LabelElement(HtmlElement):
         id = self.get('for')
         if not id:
             return None
-        return self.body.get_element_by_id(id)
+        return self.body.get_element_by_id(id, None)
 
     @for_element.setter
     def for_element(self, other):
@@ -1718,8 +1718,8 @@ class LabelElement(HtmlElement):
     @for_element.deleter
     def for_element(self):
         attrib = self.attrib
-        if 'id' in attrib:
-            del attrib['id']
+        if 'for' in attrib:
+            del attrib['for']
 
 
 HtmlElementClassLookup._default_element_classes['label'] = LabelElement
