@@ -1329,6 +1329,12 @@ class SelectElement(InputMixin, HtmlElement):
         if self.multiple:
             if isinstance(value, str):
                 raise TypeError("You must pass in a sequence")
+            value = list(value)
+            options = self.value_options
+            for item in value:
+                if item not in options:
+                    raise ValueError(
+                        "There is no option with the value %r" % item)
             values = self.value
             values.clear()
             values.update(value)
@@ -1525,12 +1531,17 @@ class CheckboxGroup(list):
 
     @value.setter
     def value(self, value):
-        values = self.value
-        values.clear()
         if not hasattr(value, '__iter__'):
             raise ValueError(
                 "A CheckboxGroup (name=%r) must be set to a sequence (not %r)"
                 % (self[0].name, value))
+        value = list(value)
+        options = self.value_options
+        for item in value:
+            if item not in options:
+                raise KeyError("No checkbox with value %r" % item)
+        values = self.value
+        values.clear()
         values.update(value)
 
     @value.deleter

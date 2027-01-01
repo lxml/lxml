@@ -41,6 +41,30 @@ class SelectTest(unittest.TestCase):
             self._evaluate_select([('a', True), ('b', True)], multiple=True),
             {'a', 'b'})
 
+    def test_multiple_select_invalid_value_keeps_selection(self):
+        form = lxml.html.fromstring(
+            '<form><select name="s" multiple>'
+            '<option value="a" selected>a</option>'
+            '<option value="b">b</option></select></form>').forms[0]
+        select = form.inputs['s']
+        with self.assertRaises(ValueError):
+            select.value = ['b', 'bogus']
+        self.assertEqual(set(select.value), {'a'})
+
+    def test_checkbox_group_invalid_value_keeps_selection(self):
+        form = lxml.html.fromstring(
+            '<form>'
+            '<input type="checkbox" name="c" value="a" checked>'
+            '<input type="checkbox" name="c" value="b">'
+            '</form>').forms[0]
+        group = form.inputs['c']
+        with self.assertRaises(ValueError):
+            group.value = None
+        self.assertEqual(set(group.value), {'a'})
+        with self.assertRaises(KeyError):
+            group.value = ['b', 'bogus']
+        self.assertEqual(set(group.value), {'a'})
+
 
 def test_suite():
     loader = unittest.TestLoader()
