@@ -1034,9 +1034,13 @@ class FormElement(HtmlElement):
     def method(self):
         """
         Get/set the form's method.  Always returns a capitalized
-        string, and defaults to ``'GET'``
+        string, and defaults to ``'GET'``.  A missing or invalid
+        value also defaults to ``'GET'``, as in browsers.
         """
-        return self.get('method', 'GET').upper()
+        method = self.get('method', 'GET').upper()
+        if method not in ('GET', 'POST', 'DIALOG'):
+            method = 'GET'
+        return method
 
     @method.setter
     def method(self, value):
@@ -1093,7 +1097,7 @@ def open_http_urllib(method, url, values):
     except ImportError: # Python 3
         from urllib.request import urlopen
         from urllib.parse import urlencode
-    if method == 'GET':
+    if method != 'POST':
         if '?' in url:
             url += '&'
         else:
