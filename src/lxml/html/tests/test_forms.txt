@@ -237,3 +237,21 @@ some <b>text<br>content</b> with tags
 abc<br>def
 >>> len(ta)
 0
+
+The form method is an enumerated attribute: a missing or invalid value
+defaults to GET.  Surrounding whitespace makes the value invalid.
+
+>>> for method in [None, 'get', 'GET', 'post', 'POST', 'dialog',
+...                'bogus', ' post ', '']:
+...     attr = '' if method is None else ' method="%s"' % method
+...     form = fromstring('<form%s action="/search"></form>' % attr).forms[0]
+...     print(method, form.method)
+None GET
+get GET
+GET GET
+post POST
+POST POST
+dialog DIALOG
+bogus GET
+ post  GET
+ GET
