@@ -479,6 +479,30 @@ class ObjectifyTestCase(HelperTestCase):
         self.assertEqual(1, len(root.c1))
         self.assertEqual(3, len(root.c1.c2))
 
+    def test_child_index_len_nons(self):
+        root = self.XML('<root xmlns:foo="/foo/bar"><foo:x>1</foo:x><x>2</x><foo:x>3</foo:x><x>4</x></root>')
+        self.assertEqual([2, 4], list(root.x))
+        self.assertEqual(2, len(root.x))
+        self.assertEqual([2, 4], [root.x[0], root.x[1]])
+        self.assertEqual([2, 4], [root.x[-2], root.x[-1]])
+        self.assertRaises(IndexError, operator.getitem, root.x, 2)
+        self.assertRaises(IndexError, operator.getitem, root.x, -3)
+
+    def test_child_index_len_empty_ns(self):
+        # libxslt can create elements whose namespace URI is the empty string.
+        style = self.XML("""
+            <xsl:stylesheet version="1.0" xmlns="" xmlns:a="alias" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+                <xsl:namespace-alias stylesheet-prefix="a" result-prefix="#default"/>
+                <xsl:template match="/"><r><b>1</b><a:b>2</a:b><a:c>3</a:c></r></xsl:template>
+            </xsl:stylesheet>
+        """)
+        root = etree.XSLT(style)(self.XML('<r/>')).getroot()
+        self.assertEqual([1, 2], list(root.b))
+        self.assertEqual(2, len(root.b))
+        self.assertEqual(2, root.b[1])
+        self.assertEqual(3, root.c)
+        self.assertEqual(3, objectify.ObjectPath("r.c").find(root))
+
     def test_child_iter(self):
         root = self.XML(xml_str)
         self.assertEqual([root],
@@ -769,6 +793,13 @@ class ObjectifyTestCase(HelperTestCase):
                           [ c.text for c in root.child ])
         del root.child[-1]
         self.assertRaises(AttributeError, getattr, root, 'child')
+
+    def test_setitem_delitem_index_empty_ns(self):
+        root = self.XML('<root xmlns="/foo/bar"><x>1</x><x xmlns="">2</x><x xmlns="">3</x></root>')
+        root["{}x"][1] = 4
+        self.assertEqual(["1", "2", "4"], [c.text for c in root.iterchildren()])
+        del root["{}x"][0]
+        self.assertEqual(["1", "4"], [c.text for c in root.iterchildren()])
 
     def test_set_string(self):
         # make sure strings are not handled as sequences
@@ -2323,6 +2354,17 @@ class ObjectifyTestCase(HelperTestCase):
         path = objectify.ObjectPath( ['root', 'c1', '{otherNS}c2'] )
         self.assertEqual(getattr(root.c1, '{otherNS}c2').text,
                           path.find(root).text)
+
+    def test_object_path_nons(self):
+        root = self.XML('<root xmlns:foo="/foo/bar"><foo:x>1</foo:x><x>2</x><foo:y>3</foo:y></root>')
+        self.assertEqual(2, objectify.ObjectPath("root.x").find(root))
+        self.assertFalse(objectify.ObjectPath("root.x[1]").hasattr(root))
+
+        path = objectify.ObjectPath("root.y")
+        self.assertFalse(path.hasattr(root))
+        path.setattr(root, 4)
+        self.assertEqual(4, root.y)
+        self.assertEqual(3, root["{/foo/bar}y"])
 
     def test_object_path_set(self):
         root = self.XML(xml_str)

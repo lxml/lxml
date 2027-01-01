@@ -435,12 +435,10 @@ cdef class ObjectifiedElement(ElementBase):
 cdef inline bint _tagMatches(tree.xmlNode* c_node, const_xmlChar* c_href, const_xmlChar* c_name) noexcept:
     if c_node.name != c_name:
         return 0
-    if c_href == NULL:
-        return 1
     c_node_href = tree._getNs(c_node)
-    if c_node_href == NULL:
-        return c_href[0] == c'\0'
-    return tree.xmlStrEqual(c_node_href, c_href)
+    if c_node_href == NULL or c_node_href[0] == c'\0':
+        return c_href == NULL or c_href[0] == c'\0'
+    return c_href != NULL and tree.xmlStrEqual(c_node_href, c_href)
 
 
 cdef Py_ssize_t _countSiblings(tree.xmlNode* c_start_node) noexcept:
