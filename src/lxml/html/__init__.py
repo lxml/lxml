@@ -1125,7 +1125,7 @@ class FieldsDict(MutableMapping):
     def __iter__(self):
         return iter(self.inputs.keys())
     def __len__(self):
-        return len(self.inputs)
+        return len(self.inputs.keys())
 
     def __repr__(self):
         return '<%s for form %s>' % (
