@@ -192,6 +192,10 @@ class Classes(MutableSet):
         """
         Add all names from 'values'.
         """
+        values = list(values)
+        for value in values:
+            if not value or re.search(r'\s', value):
+                raise ValueError("Invalid class name: %r" % value)
         classes = self._get_class_value().split()
         extended = False
         for value in values:
