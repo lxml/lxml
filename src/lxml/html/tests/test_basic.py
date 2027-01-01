@@ -264,6 +264,22 @@ class TestBasicFeatures(unittest.TestCase):
             '<div>%sx%s%s<s>z</s>%s</div>' % (ws, ws, ws, ws))
 
 
+    def test_find_rel_links_multi_token(self):
+        doc = html.fromstring(
+            '<html><body>'
+            '<a href="a" rel="nofollow noopener">a</a>'
+            '<a href="b" rel="tag">b</a>'
+            '<a href="c" rel="TAG">c</a>'
+            '<a href="d" rel="tagging">d</a>'
+            '</body></html>')
+        self.assertEqual(
+            [el.get('href') for el in doc.find_rel_links('nofollow')], ['a'])
+        self.assertEqual(
+            [el.get('href') for el in doc.find_rel_links('noopener')], ['a'])
+        self.assertEqual(
+            [el.get('href') for el in doc.find_rel_links('tag')], ['b', 'c'])
+
+
 def test_suite():
     suite = unittest.TestSuite()
     suite.addTests([doctest.DocFileSuite('test_basic.txt')])
