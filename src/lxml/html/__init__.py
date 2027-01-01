@@ -1166,7 +1166,7 @@ class InputGetter:
         if not fields:
             raise KeyError("No input element with the name %r" % name)
 
-        input_type = fields[0].get('type')
+        input_type = (fields[0].get('type') or '').lower()
         if input_type == 'radio' and len(fields) > 1:
             group = RadioGroup(fields)
             group.name = name
