@@ -263,6 +263,15 @@ class TestBasicFeatures(unittest.TestCase):
             html.tostring(doc, encoding='unicode'),
             '<div>%sx%s%s<s>z</s>%s</div>' % (ws, ws, ws, ws))
 
+    def test_classes_update_validates_names(self):
+        doc = html.fromstring('<p class="a">Text</p>')
+        doc.classes.update(['b', 'c'])
+        self.assertEqual(doc.get('class'), 'a b c')
+        for invalid in (['b c'], [''], ['d', 'e f']):
+            with self.assertRaises(ValueError):
+                doc.classes.update(invalid)
+            self.assertEqual(doc.get('class'), 'a b c')
+
 
 def test_suite():
     suite = unittest.TestSuite()
