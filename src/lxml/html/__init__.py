@@ -327,7 +327,7 @@ class HtmlMixin:
         """
         rel = rel.lower()
         return [el for el in _rel_links_xpath(self)
-                if el.get('rel').lower() == rel]
+                if rel in el.get('rel').lower().split()]
 
     def find_class(self, class_name):
         """
