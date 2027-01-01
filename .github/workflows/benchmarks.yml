@@ -32,6 +32,10 @@ permissions:
 jobs:
   benchmarks:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: [ '3.15t', '3.15', '3.12' ]
 
     # The benchmarks are currently inconclusive and take a very long time to run.
     #if: false
@@ -61,7 +65,7 @@ jobs:
         with:
           max-size: 150M
           create-symlink: true
-          key: ${{ runner.os }}-benchmarks-${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}
+          key: ${{ runner.os }}-benchmarks-${{ matrix.python-version }}-${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}
 
       - name: Cache [libs]
         id: cache-libs
@@ -83,65 +87,52 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: |
-            3.15t
-            3.15
-            3.12
+          python-version: ${{ matrix.python-version }}
 
       - name: Run Benchmarks
         shell: bash
         run: |
-          HEAD_SHA=$(git rev-parse HEAD)
+          {
+            HEAD_SHA=$(git rev-parse HEAD)
+            mkdir -p benchmark_results
+            python -m pip install setuptools -r requirements.txt -r benchmark-requirements.txt
 
-          # Run benchmarks in all Python versions.
-          for PYTHON in  python3.15  python3.15t  python3.12  ; do
-              STORAGE=benchmark_results/${PYTHON}
-              ${PYTHON} -m pip install setuptools -r requirements.txt -r benchmark-requirements.txt
+            # Use the HEAD benchmarks for both builds because master can have older benchmarks.
+            git checkout -q -f --detach origin/master
+            git rm -rq benchmark
+            git checkout -q "${HEAD_SHA}" -- benchmark
+            make PYTHON=python CYTHON_WITH_COVERAGE= inplace
+            PYTHONPATH=src python -m pytest benchmark \
+              --benchmark-quiet --benchmark-json=benchmark_results/base.json
 
-              # Save the timings of origin/master.
-              # Build origin/master and run the benchmark directory of HEAD against it,
-              # because master may have older benchmarks and Makefile targets.
-              git checkout -q -f --detach origin/master
-              git rm -rq benchmark
-              git checkout -q "${HEAD_SHA}" -- benchmark
-              make PYTHON=${PYTHON} CYTHON_WITH_COVERAGE= inplace
-              PYTHONPATH=src ${PYTHON} -m pytest benchmark --benchmark-storage=${STORAGE} --benchmark-save=base
-
-              # Compare HEAD against it.
-              git checkout -q -f --detach "${HEAD_SHA}"
-              make PYTHON=${PYTHON} CYTHON_WITH_COVERAGE= inplace
-              BASE=$(ls ${STORAGE}/*/*_base.json | tail -n 1)
-              PYTHONPATH=src ${PYTHON} -m pytest benchmark \
-                  --benchmark-storage=${STORAGE} --benchmark-save=compare --benchmark-compare=${BASE}
-              NEW=$(ls ${STORAGE}/*/*_compare.json | tail -n 1)
-              ${PYTHON} -m pytest_benchmark compare --between=min,median --group-by=group --name=short --sort=name \
-                  ${BASE} ${NEW} | tee benchmark_compare_${PYTHON}.txt
-              ${PYTHON} benchmark/report.py "${BASE}" "${NEW}" > benchmark_compare_${PYTHON}.md
-          done 2>&1 | tee benchmarks.log
+            git checkout -q -f --detach "${HEAD_SHA}"
+            make PYTHON=python CYTHON_WITH_COVERAGE= inplace
+            PYTHONPATH=src python -m pytest benchmark \
+              --benchmark-quiet --benchmark-json=benchmark_results/head.json
+          } 2>&1 | tee benchmarks.log
 
       - name: Create summary
-        if: ${{ !cancelled() }}
         shell: bash
         run: |
-          shopt -s nullglob
-          { echo "## Benchmark results: origin/master vs. HEAD";
-            for RESULT in benchmark_compare_*.md; do
-                echo; echo "### ${RESULT%.md}"; echo; cat "${RESULT}";
-            done
-          } >> $GITHUB_STEP_SUMMARY
+          {
+            echo "## Benchmark results: origin/master vs. HEAD"
+            echo
+            python benchmark/report.py benchmark_results/base.json benchmark_results/head.json
+          } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload Log
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: benchmark_log.txt
-          path: benchmarks.log
+          name: benchmark-log-${{ matrix.python-version }}
+          path: |
+            benchmarks.log
           if-no-files-found: ignore
 
       - name: Upload timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: benchmark_results_json
+          name: benchmark-results-${{ matrix.python-version }}
           path: benchmark_results/
           if-no-files-found: ignore
