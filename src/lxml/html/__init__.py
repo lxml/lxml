@@ -46,7 +46,7 @@ from collections.abc import MutableMapping, MutableSet
 from functools import partial
 from itertools import groupby
 from operator import itemgetter
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from .. import etree
 from . import defs
@@ -1087,7 +1087,10 @@ def submit_form(form, extra_values=None, open_http=None):
 def open_http_urllib(method, url, values):
     if not url:
         raise ValueError("cannot submit, no URL provided")
-    ## FIXME: should test that it's not a relative URL or something
+    if urlparse(url).scheme not in ('http', 'https'):
+        # The action usually comes from a parsed document, so it can name
+        # any scheme that urlopen() happens to support, 'file' included.
+        raise ValueError(f"cannot submit to a non-HTTP URL: {url!r}")
     try:
         from urllib import urlencode, urlopen
     except ImportError: # Python 3
