@@ -573,6 +573,13 @@ def download_libs(
     _patch_library(libxml2_dir)
     _patch_library(libxslt_dir)
 
+    # lxml does not use the message catalogs of libiconv.  Skip them: the po/Makefile of
+    # libiconv 1.19 needs GNU make 4.0, but the manylinux2014 images have make 3.82.
+    po_dir = os.path.join(libiconv_dir, 'po')
+    if os.path.isdir(po_dir):
+        with open(os.path.join(po_dir, 'GNUmakefile'), 'w') as f:
+            f.write('all install install-strip installdirs uninstall check mostlyclean clean distclean maintainer-clean:\n')
+
     return zlib_dir, libiconv_dir, libxml2_dir, libxslt_dir
 
 
