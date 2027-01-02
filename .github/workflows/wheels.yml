@@ -223,76 +223,8 @@ jobs:
           name: lxml-wheel-${{ matrix.only }}
           compression-level: 0
 
-  build_abi3_wheels:
-    name: (disabled) Build abi3 wheels on ${{ matrix.os }}
-    needs: [ cache_libs ]
-    runs-on: ${{ matrix.os }}
-
-    # The Limited API is not currently capable enough to support lxml's proxy back-references.
-    if: false
-
-    env:
-      ZLIB_VERSION: ${{ needs.cache_libs.outputs.ZLIB_VERSION }}
-      LIBICONV_VERSION: ${{ needs.cache_libs.outputs.LIBICONV_VERSION }}
-      LIBXML2_VERSION: ${{ needs.cache_libs.outputs.LIBXML2_VERSION }}
-      LIBXSLT_VERSION: ${{ needs.cache_libs.outputs.LIBXSLT_VERSION }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - 'ubuntu-latest'
-          - 'ubuntu-24.04'  # for emulated builds
-          - 'ubuntu-24.04-arm'
-          - 'ubuntu-24.04-riscv'
-          - 'windows-latest'
-          - 'windows-11-arm'
-          - 'macos-latest'
-
-    steps:
-      - name: Check out the repo
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Cache [libs]
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            libs/*.xz
-            libs/*.gz
-            libs/*.zip
-          key: libs-${{ runner.os }}-${{ matrix.os == 'windows-latest' && 'i686' || '' }}-${{ env.LIBXML2_VERSION }}-${{ env.LIBXSLT_VERSION }}-${{ env.LIBICONV_VERSION }}-${{ env.ZLIB_VERSION }}
-
-      - name: Set up QEMU
-        if: matrix.os == 'ubuntu-24.04'
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        with:
-          platforms: all
-
-      - name: Build ABI3 wheels
-        uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
-        env:
-          # Smaller set of platforms that we only provide Stable ABI wheels for
-          CIBW_BUILD: |
-            ${{
-                matrix.os == 'ubuntu-latest' && 'cp312-*linux_i686 cp312-musllinux_x86_64' ||
-                matrix.os == 'ubuntu-24.04-arm' && 'cp312-*armv7l cp312-musllinux_aarch64' ||
-                matrix.os == 'ubuntu-24.04-riscv' && 'cp312-manylinux_riscv64' ||
-                matrix.os == 'ubuntu-24.04' && 'cp312-manylinux_ppc64le' ||
-                matrix.os == 'windows-latest' && 'cp312-*win32' ||
-                matrix.os == 'windows-11-arm' && 'cp312-*win_arm64' ||
-                matrix.os == 'macos-latest' && 'cp312-*macosx_x86_64' ||
-            '' }}
-
-      - name: Upload wheels
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: ./wheelhouse/*.whl
-          name: lxml-wheel-abi3-${{ matrix.os }}
-          compression-level: 0
-
   upload_release_assets:
     name: Upload Release Assets
-    #needs: [ sdist, build_wheels, build_abi3_wheels ]
     needs: [ sdist, build_wheels ]
     runs-on: ubuntu-latest
 
