@@ -178,7 +178,7 @@ cdef class _MultiTagMatcher:
         return not self._cached_tags_count and not self._node_types
 
     cdef bint rejectsAllAttributes(self) noexcept:
-        return not self._cached_tags_count
+        return not self._cached_tags_count and not self.matchesType(tree.XML_ATTRIBUTE_NODE)
 
     cdef bint matchesType(self, int node_type) noexcept:
         if node_type == tree.XML_ELEMENT_NODE and self._cached_tags_count:
@@ -213,7 +213,7 @@ cdef class _MultiTagMatcher:
                 return
             seen.add(tag)
             if tag in ('*', '{*}*'):
-                self._node_types |= 1 << tree.XML_ELEMENT_NODE
+                self._node_types |= (1 << tree.XML_ELEMENT_NODE) | (1 << tree.XML_ATTRIBUTE_NODE)
             else:
                 href, name = _getNsTag(tag)
                 if name == b'*':
@@ -309,10 +309,9 @@ cdef class _MultiTagMatcher:
         return False
 
     cdef inline bint matchesAttribute(self, xmlAttr* c_attr) noexcept:
-        """Attribute matches differ from Element matches in that they do
-        not care about node types.
-        """
         cdef qname* c_qname
+        if self.matchesType(tree.XML_ATTRIBUTE_NODE):
+            return True
         for c_qname in self._cached_tags[:self._cached_tags_count]:
             if _tagMatchesExactly(<xmlNode*>c_attr, c_qname):
                 return True
