@@ -314,12 +314,28 @@ class HtmlParserTestCase(HelperTestCase):
                                    method="html", encoding='UTF-8')
         self.assertEqual(html, self.html_str)
 
-##     def test_module_parse_html_filelike_unicode(self):
-##         parser = self.etree.HTMLParser()
-##         f = SillyFileLike(self.uhtml_str)
-##         tree = self.etree.parse(f, parser)
-##         html = self.etree.tostring(tree.getroot(), encoding='UTF-8')
-##         self.assertEqual(unicode(html, 'UTF-8'), self.uhtml_str)
+    def test_module_parse_html_filelike_unicode(self):
+        parser = self.etree.HTMLParser()
+        tree = self.etree.parse(SillyFileLike(self.uhtml_str), parser)
+        self.assertEqual(
+            self.etree.tostring(tree.getroot(), method="html", encoding="unicode"),
+            self.uhtml_str)
+
+    def test_module_parse_html_filelike_bytes_charset(self):
+        parser = self.etree.HTMLParser()
+        data = b'<meta charset="iso-8859-1"><p>caf\xe9</p>'
+        tree = self.etree.parse(SillyFileLike(data), parser)
+        self.assertEqual(tree.findtext('.//p'), 'café')
+
+    def test_module_parse_html_filelike_text_then_bytes(self):
+        class MixedReader:
+            chunks = iter(('<p>caf', b'\xe9</p>'))
+
+            def read(self, size):
+                return next(self.chunks, b'')
+
+        with self.assertRaisesRegex(TypeError, "bytes after text"):
+            self.etree.parse(MixedReader(), self.etree.HTMLParser())
 
     def test_html_file_error(self):
         parser = self.etree.HTMLParser()
