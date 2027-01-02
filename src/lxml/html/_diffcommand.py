@@ -70,11 +70,14 @@ body_end_re = re.compile(
     
 def split_body(html):
     pre = post = ''
-    match = body_start_re.search(html)
+    # Every match ends with '>'.  Stop the searches at the last one to avoid
+    # rescanning the rest of the input for each unterminated tag start
+    # (quadratic time).
+    match = body_start_re.search(html, 0, html.rfind('>') + 1)
     if match:
         pre = html[:match.end()]
         html = html[match.end():]
-    match = body_end_re.search(html)
+    match = body_end_re.search(html, 0, html.rfind('>') + 1)
     if match:
         post = html[match.start():]
         html = html[:match.start()]

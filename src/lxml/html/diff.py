@@ -656,14 +656,18 @@ def cleanup_html(html):
     """ This 'cleans' the HTML, meaning that any page structure is removed
     (only the contents of <body> are used, if there is any <body).
     Also <ins> and <del> tags are removed.  """
-    match = _search_body(html)
+    # Every match ends with '>'.  Stop the searches at the last one to avoid
+    # rescanning the rest of the input for each unterminated tag start
+    # (quadratic time).
+    match = _search_body(html, 0, html.rfind('>') + 1)
     if match:
         html = html[match.end():]
-    match = _search_end_body(html)
+    match = _search_end_body(html, 0, html.rfind('>') + 1)
     if match:
         html = html[:match.start()]
-    html = _replace_ins_del('', html)
-    return html
+    # sub() takes no end position, so only pass the part that can match.
+    end = html.rfind('>') + 1
+    return _replace_ins_del('', html[:end]) + html[end:]
 
 
 def split_trailing_whitespace(word):
