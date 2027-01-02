@@ -70,6 +70,13 @@ Features added
 Bugs fixed
 ----------
 
+* ``iterlinks()`` in ``lxml.html`` reported the URLs of an ``<object archive>`` value first to
+  last instead of last to first, so that ``rewrite_links()`` (and therefore
+  ``make_links_absolute()``) replaced them at positions that an earlier replacement had already
+  shifted.  The value came out corrupted and one of its URLs could stay unreplaced.  Returning
+  ``None`` for such a value no longer raises ``TypeError`` either.
+  Patch by Anaya Williams.
+
 * GH#546: Usage in PyPy crashed since lxml 7.0a1.
   It now works correctly in PyPy 3.11 and 3.12.
   Patches by Matti Picus.

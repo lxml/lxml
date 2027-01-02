@@ -480,7 +480,11 @@ class HtmlMixin:
                             value = urljoin(codebase, value)
                         yield (el, attrib, value, 0)
                 if 'archive' in attribs:
-                    for match in _archive_re.finditer(el.get('archive')):
+                    # Report the links of this value last to first, like the
+                    # CSS values below, so that replacing one of them cannot
+                    # shift the positions reported for the others.
+                    matches = list(_archive_re.finditer(el.get('archive')))
+                    for match in matches[::-1]:
                         value = match.group(0)
                         if codebase is not None:
                             value = urljoin(codebase, value)
@@ -595,9 +599,9 @@ class HtmlMixin:
                     if new_link == link:
                         continue
                     if new_link is None:
-                        # Remove the attribute
+                        # Remove the attribute, with any further link in it
                         del el.attrib[attr_name]
-                        continue
+                        break
 
                     cur = el.get(attr_name)
                     if not pos and len(cur) == len(link):

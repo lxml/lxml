@@ -98,6 +98,31 @@ class TestRewriteLinks(unittest.TestCase):
         self.assertEqual(doc.find('.//style').text, '')
         self.assertNotIn('style', doc.find('.//div').attrib)
 
+    def test_rewrite_links_object_archive_many_urls(self):
+        doc = html.fromstring('<object archive="a.jar b.jar c.jar"></object>')
+        doc.make_links_absolute('http://example.com/base/')
+        self.assertEqual(
+            doc.get('archive'),
+            'http://example.com/base/a.jar http://example.com/base/b.jar'
+            ' http://example.com/base/c.jar')
+
+    def test_rewrite_links_object_archive_replaces_every_url(self):
+        doc = html.fromstring(
+            '<object archive="javascript:alert(1) javascript:alert(2)"></object>')
+        doc.rewrite_links(
+            lambda link: '' if link.startswith('javascript:') else link,
+            resolve_base_href=False)
+        self.assertEqual(doc.get('archive'), ' ')
+
+    def test_rewrite_links_none_removes_object_archive(self):
+        for dropped in ['a.jar', 'b.jar']:
+            with self.subTest(dropped=dropped):
+                doc = html.fromstring('<object archive="a.jar b.jar"></object>')
+                doc.rewrite_links(
+                    lambda link: None if link == dropped else 'N' + link,
+                    resolve_base_href=False)
+                self.assertNotIn('archive', doc.attrib)
+
     def test_make_links_absolute_keeps_base_href_when_not_resolving_it(self):
         doc = html.fromstring(
             '<html><head><base href="http://cdn.example.net/x/"></head>'
