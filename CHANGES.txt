@@ -195,6 +195,12 @@ Bugs fixed
 * GH#623: ``lxml.html.fragment_fromstring()`` lost the ``base_url`` when creating a new parent tag.
   Patch by Tugay Abdullazade.
 
+* ``htmldiff()`` and ``html_annotate()`` in ``lxml.html.diff`` treated comments and processing
+  instructions in their input like elements.  Their "tag" is a factory function, not a name, so its
+  ``repr()`` (including the address of the function object) was written into the result, and their
+  content became visible text.  They are left out of the result now.
+  Patch by Nayana-Naik73.
+
 * GH#557: Attribute names set on HTML elements (``.set()``, ``.attrib`` and the ``attrib`` argument of
   ``Element()``/``SubElement()``) were not validated and could inject arbitrary markup into the
   serialised output.  HTML attribute names containing ``=`` are also rejected now, here and in ``htmlfile``.

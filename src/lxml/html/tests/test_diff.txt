@@ -70,6 +70,15 @@ Link and image URLs are escaped like any other text:
     <p>Print this <ins><img src="print.gif?a&amp;b"></ins> <del><img
     src="print.gif"></del> </p>
 
+Comments and processing instructions are markup, not content, and are left out:
+
+    >>> pdiff('<p>Hi</p>', '<p>Hi</p><!-- a comment -->')
+    <p>Hi</p>
+    >>> pdiff('<p>Hi there</p>', '<p>Hi <!-- a comment --> there you</p>')
+    <p>Hi there <ins>you</ins> </p>
+    >>> pdiff('<p>Hi</p>', '<p>Hi</p><?php echo "x" ?>')
+    <p>Hi</p>
+
 Images may sometimes not have 'src' attributes:
 
     >>> pdiff('<img src="tease"> <img> test <img src="test">', '<img> test <img src="toast">')
@@ -237,6 +246,8 @@ Now, a sequence of documents:
     ...       '<p><a href="/foo">Hey Guy</a></p>')
     <p><a href="/foo"><span version="0">Hey</span> <span
     version="1">Guy</span></a></p>
+    >>> panno('<p>Hi</p>', '<p>Hi</p><!-- a comment -->')
+    <p><span version="0">Hi</span></p>
 
 
 Internals
