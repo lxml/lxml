@@ -125,6 +125,7 @@ jobs:
               STATIC_DEPS: true,
               LIBXML2_VERSION: 2.9.2,
               LIBXSLT_VERSION: 1.1.27,
+              GCC_VERSION: 14,  # rejects callbacks that do not have the types of these libraries
             }
             extra_hash: "-oldlibs29"
           - os: ubuntu-24.04

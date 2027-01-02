@@ -74,8 +74,16 @@ cdef extern from "libxml/chvalid.h" nogil:
     cdef int xmlIsCharQ(int ch)
 
 cdef extern from "libxml/hash.h":
+    """
+    #if LIBXML_VERSION < 20908
+        typedef xmlChar __lx_xmlHashNameChar;
+    #else
+        typedef const xmlChar __lx_xmlHashNameChar;
+    #endif
+    """
     ctypedef struct xmlHashTable
-    ctypedef void (*xmlHashScanner)(void* payload, void* data, const_xmlChar* name) noexcept  # may require GIL!
+    ctypedef const xmlChar xmlHashNameChar "__lx_xmlHashNameChar"  # callback argument became const in 2.9.8
+    ctypedef void (*xmlHashScanner)(void* payload, void* data, xmlHashNameChar* name) noexcept  # may require GIL!
     void xmlHashScan(xmlHashTable* table, xmlHashScanner f, void* data) nogil
     void* xmlHashLookup(xmlHashTable* table, const_xmlChar* name) nogil
     ctypedef void (*xmlHashDeallocator)(void *payload, xmlChar *name) noexcept

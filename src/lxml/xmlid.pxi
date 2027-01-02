@@ -165,7 +165,7 @@ cdef class _IDDict:
         doc.lock_read()
         try:
             tree.xmlHashScan(<tree.xmlHashTable*>doc._c_doc.ids,
-                             <tree.xmlHashScanner>_collectIdHashKeys, <python.PyObject*>keys)
+                             _collectIdHashKeys, <python.PyObject*>keys)
         finally:
             doc.unlock_read()
         with cython.critical_section(self):
@@ -183,7 +183,7 @@ cdef class _IDDict:
         doc.lock_read()
         try:
             tree.xmlHashScan(<tree.xmlHashTable*>doc._c_doc.ids,
-                             <tree.xmlHashScanner>_collectIdHashItemList, <python.PyObject*>context)
+                             _collectIdHashItemList, <python.PyObject*>context)
         finally:
             doc.unlock_read()
         with cython.critical_section(self):
@@ -194,7 +194,7 @@ cdef class _IDDict:
         return self._items
 
 
-cdef void _collectIdHashItemList(void* payload, void* context, const_xmlChar* name) noexcept:
+cdef void _collectIdHashItemList(void* payload, void* context, tree.xmlHashNameChar* name) noexcept:
     # collect elements from ID attribute hash table
     cdef list lst
     c_id = <tree.xmlID*>payload
@@ -205,7 +205,7 @@ cdef void _collectIdHashItemList(void* payload, void* context, const_xmlChar* na
     lst.append( (funicode(name), element) )
 
 
-cdef void _collectIdHashKeys(void* payload, void* collect_list, const_xmlChar* name) noexcept:
+cdef void _collectIdHashKeys(void* payload, void* collect_list, tree.xmlHashNameChar* name) noexcept:
     c_id = <tree.xmlID*>payload
     if c_id is NULL or c_id.attr is NULL or c_id.attr.parent is NULL:
         return
